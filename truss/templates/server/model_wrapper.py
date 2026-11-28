@@ -12,7 +12,7 @@ import sys
 import time
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Generator
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from functools import cached_property
 from multiprocessing import Lock
 from pathlib import Path
@@ -796,17 +796,24 @@ class ModelWrapper:
         """
         await raise_if_disconnected(request, descriptor.method_name)
         fn_span = self._tracer.start_span(f"call-{descriptor.method_name}")
-        with tracing.section_as_event(
-            fn_span, descriptor.method_name, detach=True
-        ) as detached_ctx:
-            result = await self._execute_user_model_fn(inputs, request, descriptor)
+        with ExitStack() as cleanup:
+            cleanup.callback(fn_span.end)
+            with tracing.section_as_event(
+                fn_span, descriptor.method_name, detach=True
+            ) as detached_ctx:
+                result = await self._execute_user_model_fn(inputs, request, descriptor)
 
-        if inspect.isgenerator(result) or inspect.isasyncgen(result):
-            return await self._handle_generator_response(
-                request, result, fn_span, detached_ctx
-            )
+            if inspect.isgenerator(result) or inspect.isasyncgen(result):
+                # A streamed response transfers span cleanup to its producer task.
+                return await self._handle_generator_response(
+                    request,
+                    result,
+                    fn_span,
+                    detached_ctx,
+                    get_cleanup_fn=lambda: cleanup.pop_all().close,
+                )
 
-        return result
+            return result
 
     def _should_gather_generator(self, request: starlette.requests.Request) -> bool:
         # The OpenAI SDK sends an accept header for JSON even in a streaming context,

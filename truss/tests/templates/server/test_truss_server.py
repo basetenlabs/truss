@@ -19,6 +19,9 @@ import numpy as np
 import opentelemetry.sdk.trace as sdk_trace
 import pytest
 import yaml
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import Response
@@ -142,6 +145,62 @@ def test_prediction_health_check_preserves_startup_logging(app_path):
             endpoints.check_healthy()
 
     disable_startup_logging.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "endpoint, accept, stream",
+    [
+        ("chat_completions", "application/json", False),
+        ("completions", "application/json", False),
+        ("completions", "text/event-stream", True),
+    ],
+)
+async def test_compatible_endpoint_exports_model_call_span(
+    app_path, endpoint, accept, stream
+):
+    (app_path / "model" / "model.py").write_text("""\
+class Model:
+    def predict(self, request):
+        return request
+
+    def chat_completions(self, inputs):
+        return {"answer": "yes"}
+
+    def completions(self, inputs):
+        yield b"yes"
+""")
+
+    trace_provider = sdk_trace.TracerProvider(sampler=ALWAYS_ON, shutdown_on_exit=False)
+    exporter = InMemorySpanExporter()
+    trace_provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        endpoints = _get_endpoints(app_path)
+        tracer = trace_provider.get_tracer(__name__)
+        endpoints._tracer = tracer
+        endpoints._model._tracer = tracer
+        request = _make_connected_request()
+        request.headers = Headers({"accept": accept})
+        response = await getattr(endpoints, endpoint)(request, body_raw=b"{}")
+
+        if stream:
+            assert [chunk async for chunk in response.body_iterator] == [b"yes"]
+            # The stream can consume its final marker before the producer's
+            # done callback runs on the event loop.
+            await asyncio.sleep(0)
+        else:
+            assert response.status_code == 200
+
+    spans = [
+        span
+        for span in exporter.get_finished_spans()
+        if span.name == f"call-{endpoint}"
+    ]
+    assert len(spans) == 1
+    if stream:
+        assert "done: write_response_to_queue" in {
+            event.name for event in spans[0].events
+        }
 
 
 @pytest.mark.anyio
