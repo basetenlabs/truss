@@ -203,6 +203,46 @@ async def test_execute_request_installs_disconnect_watcher(app_path):
 
 
 @pytest.mark.anyio
+async def test_compatible_endpoint_parses_payload_with_request_only_predict(app_path):
+    (app_path / "model" / "model.py").write_text("""\
+from starlette.requests import Request
+
+class Model:
+    def predict(self, request: Request):
+        return {"handler": "predict"}
+
+    def chat_completions(self, inputs):
+        return {"messages": inputs["messages"]}
+
+    async def completions(self, request: Request):
+        return {"body": (await request.body()).decode()}
+""")
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        server_module = importlib.import_module("truss_server")
+        server = server_module.TrussServer(8080, app_path / "config.yaml")
+        server._model.load()
+        transport = httpx.ASGITransport(app=server.create_application())
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/v1/chat/completions", json={"messages": ["hello"]}
+            )
+            assert response.status_code == 200, response.text
+            assert response.json() == {"messages": ["hello"]}
+
+            raw = await client.post("/v1/completions", content=b"raw bytes")
+            assert raw.status_code == 200, raw.text
+            assert raw.json() == {"body": "raw bytes"}
+
+            prediction = await client.post(
+                "/v1/models/model:predict", content=b"raw bytes"
+            )
+            assert prediction.status_code == 200, prediction.text
+            assert prediction.json() == {"handler": "predict"}
+
+
+@pytest.mark.anyio
 async def test_disconnect_watcher_sets_event_from_worker_thread(app_path):
     with _clear_truss_server_modules(), _change_directory(app_path):
         truss_server_module = importlib.import_module("truss_server")

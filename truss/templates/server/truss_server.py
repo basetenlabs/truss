@@ -30,7 +30,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse, ORJSONResponse, StreamingResponse
 from fastapi.routing import APIRoute as FastAPIRoute
 from fastapi.routing import APIWebSocketRoute as FastAPIWebSocketRoute
-from model_wrapper import ModelWrapper
+from model_wrapper import MethodName, ModelWrapper
 from opentelemetry import propagate as otel_propagate
 from opentelemetry import trace
 from opentelemetry.sdk import trace as sdk_trace
@@ -216,6 +216,8 @@ class BasetenEndpoints:
         method: Callable[["InputType", Request], Awaitable["OutputType"]],
         request: Request,
         body_raw: bytes,
+        *,
+        endpoint: Optional[MethodName] = None,
     ) -> Response:
         """
         Executes a predictive endpoint
@@ -239,7 +241,9 @@ class BasetenEndpoints:
             f"{method.__name__}-endpoint", context=trace_ctx
         ) as span:
             inputs: Optional["InputType"]
-            if self._model.skip_input_parsing:
+            if self._model.skip_input_parsing and (
+                endpoint is None or not self._model.endpoint_receives_inputs(endpoint)
+            ):
                 inputs = None
             else:
                 inputs = await self._parse_body(
@@ -270,35 +274,50 @@ class BasetenEndpoints:
         self, request: Request, body_raw: bytes = Depends(parse_body)
     ) -> Response:
         return await self._execute_request(
-            method=self._model.chat_completions, request=request, body_raw=body_raw
+            method=self._model.chat_completions,
+            request=request,
+            body_raw=body_raw,
+            endpoint=MethodName.CHAT_COMPLETIONS,
         )
 
     async def completions(
         self, request: Request, body_raw: bytes = Depends(parse_body)
     ) -> Response:
         return await self._execute_request(
-            method=self._model.completions, request=request, body_raw=body_raw
+            method=self._model.completions,
+            request=request,
+            body_raw=body_raw,
+            endpoint=MethodName.COMPLETIONS,
         )
 
     async def embeddings(
         self, request: Request, body_raw: bytes = Depends(parse_body)
     ) -> Response:
         return await self._execute_request(
-            method=self._model.embeddings, request=request, body_raw=body_raw
+            method=self._model.embeddings,
+            request=request,
+            body_raw=body_raw,
+            endpoint=MethodName.EMBEDDINGS,
         )
 
     async def messages(
         self, request: Request, body_raw: bytes = Depends(parse_body)
     ) -> Response:
         return await self._execute_request(
-            method=self._model.messages, request=request, body_raw=body_raw
+            method=self._model.messages,
+            request=request,
+            body_raw=body_raw,
+            endpoint=MethodName.MESSAGES,
         )
 
     async def responses(
         self, request: Request, body_raw: bytes = Depends(parse_body)
     ) -> Response:
         return await self._execute_request(
-            method=self._model.responses, request=request, body_raw=body_raw
+            method=self._model.responses,
+            request=request,
+            body_raw=body_raw,
+            endpoint=MethodName.RESPONSES,
         )
 
     async def websocket(self, ws: WebSocket) -> None:
