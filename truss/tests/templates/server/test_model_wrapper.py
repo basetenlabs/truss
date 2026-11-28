@@ -1,3 +1,4 @@
+import asyncio
 import importlib
 import os
 import sys
@@ -88,6 +89,53 @@ def test_load_completion_is_logged_before_readiness(app_path):
 
     assert readiness_at_completion == [False]
     assert model_wrapper.ready
+
+
+@pytest.mark.anyio
+async def test_environment_update_is_retried_after_setup_failure(
+    app_path, tmp_path, monkeypatch
+):
+    model_file = app_path / "model" / "model.py"
+    model_file.write_text("""\
+import asyncio
+
+class Model:
+    def __init__(self):
+        self.attempts = 0
+        self.applied = asyncio.Event()
+
+    async def setup_environment(self, environment):
+        self.attempts += 1
+        if self.attempts == 1:
+            raise RuntimeError("configuration service unavailable")
+        self.environment = environment
+        self.applied.set()
+
+    def predict(self, request):
+        return self.environment
+""")
+    monkeypatch.chdir(app_path)
+    module = importlib.import_module("model_wrapper")
+    monkeypatch.setattr(module, "POLL_FOR_ENVIRONMENT_UPDATES_TIMEOUT_SECS", 0.01)
+    monkeypatch.setattr(
+        module.dynamic_config_resolver, "DYNAMIC_CONFIG_MOUNT_DIR", tmp_path
+    )
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    wrapper = module.ModelWrapper(config, sdk_trace.NoOpTracer())
+    wrapper.load()
+    assert wrapper.ready
+    (tmp_path / "environment").write_text('{"name": "staging"}')
+
+    wrapper.setup_polling_for_environment_updates()
+    task = wrapper._poll_for_environment_updates_task
+    try:
+        await asyncio.wait_for(wrapper._model.applied.wait(), timeout=2)
+        assert wrapper._model.environment == {"name": "staging"}
+        assert wrapper._model.attempts == 2
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 def test_model_wrapper_load_error_more_than_allowed(app_path, helpers):
