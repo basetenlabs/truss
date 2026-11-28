@@ -203,7 +203,9 @@ class RemoteCache(ABC):
         self.revision = revision
 
     @staticmethod
-    def from_repo(repo_name: str, data_dir: Path) -> "RemoteCache":
+    def from_repo(
+        repo_name: str, data_dir: Path, revision: Optional[str] = None
+    ) -> "RemoteCache":
         repository_class: Type["RemoteCache"]
         if repo_name.startswith("gs://"):
             repository_class = GCSCache
@@ -211,7 +213,7 @@ class RemoteCache(ABC):
             repository_class = S3Cache
         else:
             repository_class = HuggingFaceCache
-        return repository_class(repo_name, data_dir)
+        return repository_class(repo_name, data_dir, revision)
 
     def filter(self, allow_patterns, ignore_patterns):
         return list(
@@ -322,7 +324,7 @@ class HuggingFaceCache(RemoteCache):
         files_to_cache = []
         repo_folder_name = f"models--{self.repo_name.replace('/', '--')}"
         for filename in filenames:
-            hf_url = hf_hub_url(self.repo_name, filename)
+            hf_url = hf_hub_url(self.repo_name, filename, revision=self.revision)
             hf_file_metadata = get_hf_file_metadata(hf_url)
 
             files_to_cache.append(
@@ -399,7 +401,9 @@ def get_files_to_model_cache_v1(config: TrussConfig, truss_dir: Path, build_dir:
         allow_patterns = model.allow_patterns
         ignore_patterns = model.ignore_patterns
 
-        model_cache = RemoteCache.from_repo(repo_id, truss_dir / config.data_dir)
+        model_cache = RemoteCache.from_repo(
+            repo_id, truss_dir / config.data_dir, revision=revision or None
+        )
         remote_filtered_files = model_cache.filter(allow_patterns, ignore_patterns)
         local_files_to_cache += model_cache.prepare_for_cache(remote_filtered_files)
 
