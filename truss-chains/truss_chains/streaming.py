@@ -119,9 +119,7 @@ class _ByteReader:
             self._buffer.extend(chunk)
 
         if len(self._buffer) < num_bytes:
-            if len(self._buffer) == 0:
-                raise EOFError()
-            raise asyncio.IncompleteReadError(self._buffer, num_bytes)
+            raise asyncio.IncompleteReadError(bytes(self._buffer), num_bytes)
 
         result = bytes(self._buffer[:num_bytes])
         del self._buffer[:num_bytes]
@@ -157,9 +155,9 @@ class _StreamReader(_Streamer[ItemT, HeaderTT, FooterTT]):
         try:
             tag = await self._stream.readexactly(_TAG_SIZE)
         # It's ok to read nothing (end of stream), but unexpected to read partial.
-        except asyncio.IncompleteReadError:
-            raise
-        except EOFError:
+        except asyncio.IncompleteReadError as error:
+            if error.partial:
+                raise
             return _Delimiter.END, b""
 
         delimiter, length = self._unpack_tag(tag)
@@ -175,8 +173,10 @@ class _StreamReader(_Streamer[ItemT, HeaderTT, FooterTT]):
                 "Called `read_items`, but there the stream contains header data, which "
                 "is not consumed. Call `read_header` first or remove sending a header."
             )
-        if delimiter in (_Delimiter.FOOTER, _Delimiter.END):  # In case of 0 items.
+        if delimiter == _Delimiter.FOOTER:  # In case of 0 items.
             self._footer_data = data_bytes
+            return
+        if delimiter == _Delimiter.END:
             return
 
         assert delimiter == _Delimiter.ITEM
