@@ -228,11 +228,14 @@ def _calc_changed_paths(
     common_paths = unignored_new_paths.intersection(unignored_prev_paths)
     for path in common_paths:
         full_path: Path = root / path
+        previous_content_hash = previous_root_path_content_hashes[path]
         if full_path.is_file():
             content_hash = file_content_hash_str(full_path)
-            previous_content_hash = previous_root_path_content_hashes[path]
             if content_hash != previous_content_hash:
                 updated_paths.add(path)
+        elif previous_content_hash is not None and full_path.is_dir():
+            # Remove the old file before patches add any children at its path.
+            removed_paths.add(path)
 
     return {
         "added": list(added_paths),
