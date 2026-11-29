@@ -1,5 +1,5 @@
 import warnings
-from typing import IO, Any
+from typing import IO, Any, Union
 
 import yaml
 
@@ -21,5 +21,5 @@ class _SafeLoaderWarnDuplicateKeys(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def safe_load_yaml_with_no_duplicates(stream: IO[str]) -> Any:
+def safe_load_yaml_with_no_duplicates(stream: Union[IO[str], IO[bytes]]) -> Any:
     return yaml.load(stream, Loader=_SafeLoaderWarnDuplicateKeys)
