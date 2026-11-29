@@ -413,7 +413,7 @@ class ModelWrapper:
 
     @property
     def _model(self) -> Any:
-        if self._maybe_model:
+        if self._maybe_model is not None:
             return self._maybe_model
         else:
             raise errors.ModelNotReady(self.name)
