@@ -98,6 +98,31 @@ def test_calc_and_apply_binary_package(
     assert (target_dir / "test_package" / "lib.so").read_bytes() == binary_content
 
 
+@pytest.mark.parametrize(
+    ("relative_dir", "patch_type"),
+    [("model", PatchType.MODEL_CODE), ("packages", PatchType.PACKAGE)],
+)
+def test_calc_and_apply_preserves_utf8_text_file_bytes(
+    custom_model_truss_dir_with_bundled_packages: Path,
+    tmp_path: Path,
+    relative_dir: str,
+    patch_type: PatchType,
+):
+    truss_dir = custom_model_truss_dir_with_bundled_packages
+    previous_signature = calc_truss_signature(truss_dir)
+    content = "language,example\r\nFrench,café\r\nJapanese,猫\r\n".encode("utf-8")
+    (truss_dir / relative_dir / "examples.csv").write_bytes(content)
+
+    patches = calc_truss_patch(truss_dir, previous_signature)
+    assert patches is not None and len(patches) == 1
+    patch = Patch.from_dict(patches[0].to_dict())
+    assert patch.type == patch_type
+
+    target_dir = tmp_path / "deployed" / relative_dir
+    apply_code_patch(target_dir, patch.body, logging.getLogger())
+    assert (target_dir / "examples.csv").read_bytes() == content
+
+
 def test_calc_truss_patch_add_under_new_directory(custom_model_truss_dir: Path):
     prev_sign = calc_truss_signature(custom_model_truss_dir)
     new_dir = custom_model_truss_dir / "model" / "dir"
