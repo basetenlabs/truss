@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import os
@@ -18,6 +19,7 @@ from truss.base.truss_config import BISLLM, EgressRestrictions, Runtime, TrussCo
 from truss.cli.cli import (
     _confirm_bis_egress_allowlist,
     _extract_request_data,
+    _publish_downloaded_archive,
     truss_cli,
 )
 from truss.cli.utils import common
@@ -1771,6 +1773,99 @@ def test_download_rejects_existing_file_without_overwrite(tmp_path):
     assert result.exit_code != 0
     assert "File already exists" in result.output
     assert "--overwrite" in result.output
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_failed_archive_download_preserves_destination(tmp_path, existing):
+    output = tmp_path / "model.tar"
+    if existing:
+        output.write_bytes(b"previous model archive")
+
+    def interrupted_stream(chunk_size):
+        yield b"partial new archive"
+        raise requests.exceptions.ChunkedEncodingError("connection lost")
+
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.iter_content.side_effect = interrupted_stream
+    args = ["--model-id", "m", "--deployment-id", "d", "--out-file", str(output)]
+    if existing:
+        args.append("--overwrite")
+
+    with (
+        patch("truss.cli.cli.RemoteFactory.create"),
+        patch("truss.cli.remote_cli.inquire_remote_name", return_value="remote1"),
+        patch("truss.cli.cli.requests.get", return_value=response),
+    ):
+        result = _invoke_download(args)
+        assert result.exit_code != 0
+        assert "connection lost" in result.output
+        if existing:
+            assert output.read_bytes() == b"previous model archive"
+        else:
+            assert not output.exists()
+
+        response.iter_content.side_effect = None
+        response.iter_content.return_value = [b"complete ", b"new archive"]
+        result = _invoke_download(args)
+        assert result.exit_code == 0, result.output
+        assert output.read_bytes() == b"complete new archive"
+        assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize("hard_links_supported", [True, False])
+def test_download_cannot_overwrite_archive_created_while_streaming(
+    tmp_path, monkeypatch, hard_links_supported
+):
+    output = tmp_path / "model.tar"
+    if not hard_links_supported:
+        monkeypatch.setattr(
+            "truss.cli.cli.os.link", Mock(side_effect=OSError(errno.EOPNOTSUPP, "link"))
+        )
+
+    def stream(chunk_size):
+        yield b"new archive"
+        output.write_bytes(b"another download")
+
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.iter_content.side_effect = stream
+    with (
+        patch("truss.cli.cli.RemoteFactory.create"),
+        patch("truss.cli.remote_cli.inquire_remote_name", return_value="remote1"),
+        patch("truss.cli.cli.requests.get", return_value=response),
+    ):
+        result = _invoke_download(
+            ["--model-id", "m", "--deployment-id", "d", "--out-file", str(output)]
+        )
+
+    assert result.exit_code != 0
+    assert "File already exists" in result.output
+    assert output.read_bytes() == b"another download"
+    assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize("replace_fails", [False, True])
+def test_archive_publication_when_hard_links_are_unavailable(
+    tmp_path, monkeypatch, replace_fails
+):
+    staged = tmp_path / "staged"
+    staged.write_bytes(b"complete archive")
+    output = tmp_path / "model.tar"
+    monkeypatch.setattr(
+        "truss.cli.cli.os.link", Mock(side_effect=OSError(errno.EOPNOTSUPP, "link"))
+    )
+
+    if replace_fails:
+        monkeypatch.setattr(
+            Path, "replace", Mock(side_effect=PermissionError("rename"))
+        )
+        with pytest.raises(PermissionError, match="rename"):
+            _publish_downloaded_archive(staged, output, overwrite=False)
+        assert not output.exists()
+    else:
+        _publish_downloaded_archive(staged, output, overwrite=False)
+        assert output.read_bytes() == b"complete archive"
 
 
 def test_download_rejects_nonempty_dir_without_overwrite(tmp_path):
