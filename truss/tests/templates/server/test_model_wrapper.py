@@ -187,9 +187,7 @@ async def test_stream_discards_output_after_consumer_exits(app_path):
 
 
 @pytest.mark.anyio
-async def test_stream_discards_output_when_consumer_dropped_before_first_read(
-    app_path,
-):
+async def test_stream_discards_output_when_consumer_dropped_before_first_read(app_path):
     model_wrapper_module = importlib.import_module("model_wrapper")
     config = yaml.safe_load((app_path / "config.yaml").read_text())
     tracer = sdk_trace.NoOpTracer()
