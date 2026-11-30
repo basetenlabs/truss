@@ -1,4 +1,4 @@
-use crate::cancellation::{CancellationToken, JoinSetGuard};
+use crate::cancellation::JoinSetGuard;
 use crate::constants::*;
 use crate::customer_request_id::CustomerRequestId;
 use crate::errors::{convert_reqwest_error_with_customer_id, ClientError};
@@ -415,17 +415,14 @@ async fn send_request_with_retry(
 
 fn spawn_hedged_request_cleanup(
     mut join_set: JoinSetGuard<Result<reqwest::Response, ClientError>>,
-    cancel_token: CancellationToken,
 ) {
     join_set.abort_all();
     tokio::spawn(async move {
         while let Some(result) = join_set.join_next().await {
             if let Ok(Ok(response)) = result {
-                tokio::select! {
-                    biased;
-                    _ = cancel_token.cancelled() => break,
-                    _ = response.bytes() => {}
-                }
+                // Always drain losing hedge bodies so the connection can be reused.
+                // Dropping a partially read body resets the stream/connection.
+                let _ = response.bytes().await;
             }
         }
     });
@@ -506,7 +503,7 @@ pub(crate) async fn send_request_with_hedging(
         }
     };
 
-    spawn_hedged_request_cleanup(join_set, config.cancel_token.clone());
+    spawn_hedged_request_cleanup(join_set);
     response_result
 }
 
@@ -538,6 +535,7 @@ fn is_retryable_status(status: u16, config: &RequestProcessingConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cancellation::CancellationToken;
     use crate::http::HttpMethod;
     use crate::{PerformanceClientCore, RequestProcessingPreference};
     use axum::{body::Body, routing::post, Router};
@@ -545,7 +543,7 @@ mod tests {
     use futures::{stream, StreamExt};
     use serde_json::json;
     use std::{convert::Infallible, sync::Arc, task::Poll};
-    use tokio::{net::TcpListener, sync::oneshot, sync::Notify, task::JoinHandle, time::timeout};
+    use tokio::{net::TcpListener, sync::Notify, task::JoinHandle, time::timeout};
 
     struct StalledHttp2Body {
         url: String,
@@ -636,34 +634,5 @@ mod tests {
         .await
         .expect("cancellation should reset the stalled response body");
         assert!(matches!(result, Err(ClientError::Cancellation(_))));
-    }
-
-    #[tokio::test]
-    async fn token_stops_draining_a_losing_hedge_body() {
-        let body = start_stalled_http2_body().await;
-        let client = Client::builder()
-            .http2_prior_knowledge()
-            .http2_initial_stream_window_size(16 * 1024)
-            .build()
-            .unwrap();
-        let mut losing_tasks = JoinSetGuard::new();
-        let (headers_ready, headers_received) = oneshot::channel();
-        let url = format!("{}/body", body.url);
-        losing_tasks.spawn(async move {
-            let response = client.post(url).send().await.map_err(ClientError::from)?;
-            headers_ready.send(()).unwrap();
-            Ok(response)
-        });
-        let token = CancellationToken::new(false);
-        timeout(Duration::from_secs(3), async {
-            // The losing task has returned headers, so cleanup will drain its body.
-            headers_received.await.unwrap();
-            spawn_hedged_request_cleanup(losing_tasks, token.clone());
-            body.stalled.notified().await;
-            token.cancel();
-            body.dropped.notified().await;
-        })
-        .await
-        .expect("cancellation should reset the losing hedge body");
     }
 }

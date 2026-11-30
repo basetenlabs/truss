@@ -29,10 +29,6 @@ impl CancellationToken {
     pub fn is_cancelled(&self) -> bool {
         self.inner.is_cancelled()
     }
-
-    pub(crate) async fn cancelled(&self) {
-        self.inner.cancelled().await;
-    }
 }
 
 impl Default for CancellationToken {
