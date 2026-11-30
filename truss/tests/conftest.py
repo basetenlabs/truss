@@ -283,7 +283,7 @@ def custom_model_external_data_access_tuple_fixture(tmp_path: Path):
     (tmp_path / filename).write_text(content)
     port = 9089
     proc = subprocess.Popen(
-        ["python", "-m", "http.server", str(port), "--bind", "*"], cwd=tmp_path
+        [sys.executable, "-m", "http.server", str(port), "--bind", "*"], cwd=tmp_path
     )
     try:
         url = f"http://localhost:{port}/{filename}"
@@ -313,7 +313,7 @@ def custom_model_external_data_access_tuple_fixture_gpu(tmp_path: Path):
     (tmp_path / filename).write_text(content)
     port = 9089
     proc = subprocess.Popen(
-        ["python", "-m", "http.server", str(port), "--bind", "*"], cwd=tmp_path
+        [sys.executable, "-m", "http.server", str(port), "--bind", "*"], cwd=tmp_path
     )
     try:
         url = f"http://localhost:{port}/{filename}"
