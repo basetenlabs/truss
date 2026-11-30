@@ -191,7 +191,7 @@ impl RequestProcessingPreference {
     }
 
     /// Like `pair_with_request_validate_and_convert`, for any credential, including a token provider.
-    pub fn pair_with_credential_validate_and_convert(
+    pub(crate) fn pair_with_credential_validate_and_convert(
         &self,
         base_url: String,
         total_requests: usize,
@@ -437,7 +437,7 @@ impl RequestProcessingConfig {
 
     /// Like `new_from_preference`, for any credential. A `primary_api_key_override`
     /// in the preference still takes precedence.
-    pub fn new_from_preference_with_credential(
+    fn new_from_preference_with_credential(
         preference: &RequestProcessingPreference,
         base_url: String,
         total_requests: usize,

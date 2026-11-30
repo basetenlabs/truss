@@ -168,6 +168,7 @@ pub struct PerformanceClientCore {
     /// was created with a token provider.
     pub api_key: String,
 
+    /// Supplies the bearer token instead of `api_key` when set
     token_provider: Option<Arc<dyn TokenProvider>>,
 
     /// Base URL for the API endpoint
