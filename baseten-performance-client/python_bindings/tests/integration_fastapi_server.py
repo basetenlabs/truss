@@ -492,6 +492,10 @@ def run_client():
         # Wait for thread to complete
         request_thread.join(timeout=10.0)
 
+        # The server only checks `is_disconnected()` after each stalled request's
+        # sleep finishes, so give the in-flight handlers time to observe the drop.
+        time.sleep(3.5)
+
         # Check cancellation results
         reset_message = client.batch_post("/reset", [{}]).data[0]
         assert reset_message["cancelled_requests"] > 8, (
