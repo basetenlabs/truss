@@ -530,9 +530,7 @@ impl RequestProcessingConfig {
             hedge_budget,
             retry_budget_pct,
             hedge_budget_pct,
-            cancel_token: pref
-                .cancel_token
-                .unwrap_or_else(CancellationToken::inactive),
+            cancel_token: pref.cancel_token.unwrap_or_default(),
             api_key_primary,
             extra_headers,
             non_retryable_status_codes,

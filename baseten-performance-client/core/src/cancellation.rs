@@ -8,45 +8,30 @@ use tokio_util::sync::CancellationToken as TokioCancellationToken;
 /// `cancel_on_drop`, so dropping a worker's clone does not cancel its siblings.
 #[derive(Debug)]
 pub struct CancellationToken {
-    inner: Option<TokioCancellationToken>,
+    inner: TokioCancellationToken,
     cancel_on_drop: bool,
 }
 
 impl CancellationToken {
     pub fn new(cancel_on_drop: bool) -> Self {
         Self {
-            inner: Some(TokioCancellationToken::new()),
+            inner: TokioCancellationToken::new(),
             cancel_on_drop,
-        }
-    }
-
-    pub(crate) fn inactive() -> Self {
-        Self {
-            inner: None,
-            cancel_on_drop: false,
         }
     }
 
     /// Cancel all operations using this token
     pub fn cancel(&self) {
-        if let Some(token) = &self.inner {
-            token.cancel();
-        }
+        self.inner.cancel();
     }
 
     /// Check if cancellation has been requested
     pub fn is_cancelled(&self) -> bool {
-        self.inner
-            .as_ref()
-            .is_some_and(TokioCancellationToken::is_cancelled)
+        self.inner.is_cancelled()
     }
 
     pub(crate) async fn cancelled(&self) {
-        if let Some(token) = &self.inner {
-            token.cancelled().await;
-        } else {
-            std::future::pending().await
-        }
+        self.inner.cancelled().await;
     }
 }
 
@@ -81,14 +66,14 @@ impl Drop for CancellationToken {
 /// all spawned tasks are automatically aborted, preventing resource leaks.
 pub(crate) struct JoinSetGuard<T: 'static> {
     join_set: JoinSet<T>,
-    cancel_token: Option<TokioCancellationToken>,
+    cancel_token: TokioCancellationToken,
 }
 
 impl<T: 'static> JoinSetGuard<T> {
     pub(crate) fn new() -> Self {
         Self {
             join_set: JoinSet::new(),
-            cancel_token: None,
+            cancel_token: TokioCancellationToken::new(),
         }
     }
 
@@ -113,19 +98,16 @@ impl<T: Send + 'static> JoinSetGuard<Result<T, ClientError>> {
     where
         F: std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
     {
-        if let Some(token) = self.cancel_token.clone() {
-            self.join_set.spawn(async move {
-                tokio::select! {
-                    biased;
-                    _ = token.cancelled() => {
-                        Err(ClientError::Cancellation("Operation cancelled by token".to_string()))
-                    }
-                    result = task => result,
+        let token = self.cancel_token.clone();
+        self.join_set.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => {
+                    Err(ClientError::Cancellation("Operation cancelled by token".to_string()))
                 }
-            });
-        } else {
-            self.join_set.spawn(task);
-        }
+                result = task => result,
+            }
+        });
     }
 }
 
@@ -153,5 +135,15 @@ mod tests {
         assert!(!observer.is_cancelled());
         drop(owner);
         assert!(observer.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn dropping_a_finished_guard_keeps_shared_token_active() {
+        let token = CancellationToken::new(false);
+        let mut guard = JoinSetGuard::with_cancel_token(token.clone());
+        guard.spawn(async { Ok::<_, ClientError>(()) });
+        assert!(guard.join_next().await.unwrap().unwrap().is_ok());
+        drop(guard);
+        assert!(!token.is_cancelled());
     }
 }
