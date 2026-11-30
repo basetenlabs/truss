@@ -120,7 +120,9 @@ impl TokenProvider for PyCredentials {
             })
         })
         .await
-        .map_err(|err| ClientError::Network(format!("credentials.access_token task failed: {err}")))?
+        .map_err(|err| {
+            ClientError::Network(format!("credentials.access_token task failed: {err}"))
+        })?
     }
 }
 

@@ -55,6 +55,14 @@ fn convert_core_error_to_napi_error(error: ClientError) -> napi::Error {
 // depending on the SDK. A throw or rejection must come back as data: napi aborts the
 // process when a threadsafe function's JS callback throws.
 const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
+  // String(err) throws for values such as Object.create(null).
+  const describe = (err) => {
+    try {
+      return String(err)
+    } catch {
+      return Object.prototype.toString.call(err)
+    }
+  }
   if (typeof credentials?.accessToken !== 'function') {
     throw new TypeError('credentials must have an accessToken(options) method, like WorkloadIdentityCredentials from @basetenlabs/client')
   }
@@ -64,10 +72,10 @@ const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
         (accessToken) => typeof accessToken?.token === 'string'
           ? { token: accessToken.token }
           : { error: `credentials.accessToken must resolve to { token: string }, got ${typeof accessToken?.token}` },
-        (err) => ({ error: `credentials.accessToken rejected: ${err}` }),
+        (err) => ({ error: `credentials.accessToken rejected: ${describe(err)}` }),
       )
     } catch (err) {
-      return Promise.resolve({ error: `credentials.accessToken threw: ${err}` })
+      return Promise.resolve({ error: `credentials.accessToken threw: ${describe(err)}` })
     }
   }
 }"#;

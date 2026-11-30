@@ -218,6 +218,9 @@ test('credentials failures fail the call without sending it', async (t) => {
     [() => { throw new Error('identity provider unavailable') }, /threw: Error: identity provider unavailable/],
     [async () => { throw new Error('identity provider unavailable') }, /rejected: Error: identity provider unavailable/],
     [async () => 'bare-token', /must resolve to \{ token: string \}, got undefined/],
+    // String() throws for these, so the message falls back instead of crashing Node.js.
+    [() => { throw Object.create(null) }, /threw: \[object Object\]/],
+    [async () => { throw Object.create(null) }, /rejected: \[object Object\]/],
   ]) {
     const seen = await recordRequestHeaders(
       t,
