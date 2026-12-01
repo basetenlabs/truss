@@ -227,6 +227,17 @@ pub struct TraceContext {
   pub tracestate: Option<String>,
 }
 
+fn parse_compression(value: Option<String>) -> napi::Result<Option<RequestCompression>> {
+  match value {
+    None => Ok(None),
+    Some(name) => RequestCompression::parse(&name).map(Some).ok_or_else(|| {
+      napi::Error::from_reason(format!(
+        "unsupported compression '{name}'; supported values: 'zstd'"
+      ))
+    }),
+  }
+}
+
 /// Provides sensible defaults and getters for all properties.
 #[napi]
 pub struct RequestProcessingPreference {
@@ -256,7 +267,7 @@ impl RequestProcessingPreference {
     trace_context: Option<TraceContext>,
     send_batch_key: Option<bool>,
     compression: Option<String>,
-  ) -> Self {
+  ) -> napi::Result<Self> {
     let non_retryable_status_codes: Option<HashSet<u16>> =
       non_retryable_status_codes.map(|codes| codes.into_iter().collect());
     let inner = RustRequestProcessingPreference {
@@ -280,13 +291,13 @@ impl RequestProcessingPreference {
         tracestate: context.tracestate,
       }),
       send_batch_key,
-      compression: compression.as_deref().and_then(RequestCompression::parse),
+      compression: parse_compression(compression)?,
     };
 
     // Apply defaults using the same method as Rust core
     let complete = inner.with_defaults();
 
-    RequestProcessingPreference { complete }
+    Ok(RequestProcessingPreference { complete })
   }
 
   #[napi(setter)]
@@ -354,8 +365,9 @@ impl RequestProcessingPreference {
   }
 
   #[napi(setter)]
-  pub fn set_compression(&mut self, value: Option<String>) {
-    self.complete.compression = value.as_deref().and_then(RequestCompression::parse);
+  pub fn set_compression(&mut self, value: Option<String>) -> napi::Result<()> {
+    self.complete.compression = parse_compression(value)?;
+    Ok(())
   }
 
   #[napi(getter)]

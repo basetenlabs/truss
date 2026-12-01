@@ -5,6 +5,7 @@ use crate::errors::{convert_reqwest_error_with_customer_id, ClientError};
 use crate::split_policy::{RequestCompression, RequestProcessingConfig};
 use crate::utils::try_consume_budget;
 
+use bytes::Bytes;
 use rand::Rng;
 use reqwest::{
     header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE},
@@ -110,30 +111,36 @@ const ZSTD_REQUEST_COMPRESSION_LEVEL: i32 = 3;
 fn encode_request_body<T: serde::Serialize>(
     payload: &T,
     compress: bool,
-) -> Result<Vec<u8>, ClientError> {
+) -> Result<Bytes, ClientError> {
     let bytes = serde_json::to_vec(payload).map_err(|e| {
         ClientError::Serialization(format!("Failed to serialize request body: {}", e))
     })?;
-    maybe_compress_zstd(bytes, compress)
+    encode_bytes(Bytes::from(bytes), compress)
 }
 
-fn encode_batch_payload(payload: &BatchPayload, compress: bool) -> Result<Vec<u8>, ClientError> {
-    let bytes = match payload {
-        BatchPayload::Json(value) => serde_json::to_vec(value).map_err(|e| {
-            ClientError::Serialization(format!("Failed to serialize request body: {}", e))
-        })?,
-        BatchPayload::Raw(body) => body.to_vec(),
-    };
-    maybe_compress_zstd(bytes, compress)
+fn encode_batch_payload(payload: &BatchPayload, compress: bool) -> Result<Bytes, ClientError> {
+    match payload {
+        // Keep the already-encoded buffer as-is (zero-copy) when not compressing.
+        BatchPayload::Raw(body) if !compress => Ok(body.clone()),
+        BatchPayload::Raw(body) => encode_bytes(body.clone(), true),
+        BatchPayload::Json(value) => {
+            let bytes = serde_json::to_vec(value).map_err(|e| {
+                ClientError::Serialization(format!("Failed to serialize request body: {}", e))
+            })?;
+            encode_bytes(Bytes::from(bytes), compress)
+        }
+    }
 }
 
-fn maybe_compress_zstd(bytes: Vec<u8>, compress: bool) -> Result<Vec<u8>, ClientError> {
+fn encode_bytes(bytes: Bytes, compress: bool) -> Result<Bytes, ClientError> {
     if !compress {
         return Ok(bytes);
     }
-    zstd::stream::encode_all(bytes.as_slice(), ZSTD_REQUEST_COMPRESSION_LEVEL).map_err(|e| {
-        ClientError::Serialization(format!("Failed to zstd-compress request body: {}", e))
-    })
+    zstd::stream::encode_all(bytes.as_ref(), ZSTD_REQUEST_COMPRESSION_LEVEL)
+        .map(Bytes::from)
+        .map_err(|e| {
+            ClientError::Serialization(format!("Failed to zstd-compress request body: {}", e))
+        })
 }
 
 // Unified HTTP request helper with headers extraction

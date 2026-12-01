@@ -549,6 +549,19 @@ impl RequestProcessingConfig {
             );
         }
 
+        if pref.compression.is_some()
+            && extra_headers.as_ref().is_some_and(|headers| {
+                headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("content-encoding"))
+            })
+        {
+            return Err(ClientError::InvalidParameter(
+                "compression cannot be combined with a Content-Encoding entry in extra_headers"
+                    .into(),
+            ));
+        }
+
         Ok(RequestProcessingConfig {
             customer_request_id,
             max_concurrent_requests,
@@ -1231,6 +1244,27 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, ClientError::InvalidParameter(msg) if msg.contains("send_batch_key")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_compression_conflicts_with_explicit_content_encoding() {
+        let pref = RequestProcessingPreference::new()
+            .with_compression(RequestCompression::Zstd)
+            .with_extra_headers(HashMap::from([(
+                "Content-Encoding".to_string(),
+                "gzip".to_string(),
+            )]));
+        let err = pref
+            .pair_with_request_validate_and_convert(
+                "https://example.com".to_string(),
+                1,
+                "test_api_key".to_string(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, ClientError::InvalidParameter(msg) if msg.contains("compression")),
             "got {err:?}"
         );
     }
