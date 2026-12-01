@@ -286,6 +286,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webpki-roots 1.0.10",
+ "zstd",
 ]
 
 [[package]]

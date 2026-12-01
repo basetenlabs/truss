@@ -2,12 +2,12 @@ use crate::cancellation::JoinSetGuard;
 use crate::constants::*;
 use crate::customer_request_id::CustomerRequestId;
 use crate::errors::{convert_reqwest_error_with_customer_id, ClientError};
-use crate::split_policy::RequestProcessingConfig;
+use crate::split_policy::{RequestCompression, RequestProcessingConfig};
 use crate::utils::try_consume_budget;
 
 use rand::Rng;
 use reqwest::{
-    header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE},
+    header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE},
     Client,
 };
 use std::collections::HashSet;
@@ -45,13 +45,20 @@ where
     R: serde::de::DeserializeOwned,
 {
     let customer_request_id_header = customer_request_id.to_string();
+    let compress = matches!(config.compression, Some(RequestCompression::Zstd));
+    let body = encode_request_body(&payload, compress)?;
     let response = send_request_with_retry(&request_suffix, config, |attempt_url| {
         let mut request_builder = client
             .post(attempt_url)
             .bearer_auth(&api_key)
-            .json(&payload)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.clone())
             .timeout(request_timeout)
             .header(CUSTOMER_HEADER_NAME, &customer_request_id_header);
+
+        if compress {
+            request_builder = request_builder.header(CONTENT_ENCODING, "zstd");
+        }
 
         request_builder = add_timeout_headers(request_builder, request_timeout);
         request_builder =
@@ -97,6 +104,38 @@ impl From<serde_json::Value> for BatchPayload {
     }
 }
 
+/// zstd compression level used for outgoing request bodies.
+const ZSTD_REQUEST_COMPRESSION_LEVEL: i32 = 3;
+
+fn encode_request_body<T: serde::Serialize>(
+    payload: &T,
+    compress: bool,
+) -> Result<Vec<u8>, ClientError> {
+    let bytes = serde_json::to_vec(payload).map_err(|e| {
+        ClientError::Serialization(format!("Failed to serialize request body: {}", e))
+    })?;
+    maybe_compress_zstd(bytes, compress)
+}
+
+fn encode_batch_payload(payload: &BatchPayload, compress: bool) -> Result<Vec<u8>, ClientError> {
+    let bytes = match payload {
+        BatchPayload::Json(value) => serde_json::to_vec(value).map_err(|e| {
+            ClientError::Serialization(format!("Failed to serialize request body: {}", e))
+        })?,
+        BatchPayload::Raw(body) => body.to_vec(),
+    };
+    maybe_compress_zstd(bytes, compress)
+}
+
+fn maybe_compress_zstd(bytes: Vec<u8>, compress: bool) -> Result<Vec<u8>, ClientError> {
+    if !compress {
+        return Ok(bytes);
+    }
+    zstd::stream::encode_all(bytes.as_slice(), ZSTD_REQUEST_COMPRESSION_LEVEL).map_err(|e| {
+        ClientError::Serialization(format!("Failed to zstd-compress request body: {}", e))
+    })
+}
+
 // Unified HTTP request helper with headers extraction
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_http_request_with_headers(
@@ -116,6 +155,12 @@ pub(crate) async fn send_http_request_with_headers(
     } else {
         ACCEPT_JSON_OR_MSGPACK
     };
+    let compress = matches!(config.compression, Some(RequestCompression::Zstd));
+    let body = if method.has_body() {
+        Some(encode_batch_payload(&payload, compress)?)
+    } else {
+        None
+    };
     let customer_request_id_header = customer_request_id.to_string();
     let response = send_request_with_retry(&request_suffix, config, |attempt_url| {
         let mut request_builder = client
@@ -128,13 +173,13 @@ pub(crate) async fn send_http_request_with_headers(
 
         request_builder = add_response_negotiation_headers(request_builder, config, accept);
 
-        if method.has_body() {
-            request_builder = match &payload {
-                BatchPayload::Json(value) => request_builder.json(value),
-                BatchPayload::Raw(body) => request_builder
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(body.clone()),
-            };
+        if let Some(ref body) = body {
+            request_builder = request_builder
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.clone());
+            if compress {
+                request_builder = request_builder.header(CONTENT_ENCODING, "zstd");
+            }
         }
 
         if let Some(ref headers) = config.extra_headers {
@@ -634,5 +679,69 @@ mod tests {
         .await
         .expect("cancellation should reset the stalled response body");
         assert!(matches!(result, Err(ClientError::Cancellation(_))));
+    }
+
+    #[tokio::test]
+    async fn compresses_request_body_with_zstd() {
+        use axum::extract::State;
+        use axum::http::HeaderMap;
+
+        type Capture = Option<(Option<String>, Vec<u8>)>;
+
+        #[derive(Clone)]
+        struct Captured(Arc<tokio::sync::Mutex<Capture>>);
+
+        let captured = Captured(Arc::new(tokio::sync::Mutex::new(None)));
+        let app = Router::new()
+            .route(
+                "/v1/embeddings",
+                post(
+                    |State(state): State<Captured>, headers: HeaderMap, body: Bytes| async move {
+                        let encoding = headers
+                            .get("content-encoding")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        *state.0.lock().await = Some((encoding, body.to_vec()));
+                        axum::Json(json!({"ok": true}))
+                    },
+                ),
+            )
+            .with_state(captured.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = PerformanceClientCore::new(
+            format!("http://{addr}"),
+            Some("test-key".to_string()),
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let preference = RequestProcessingPreference::new()
+            .with_compression(crate::split_policy::RequestCompression::Zstd);
+        client
+            .process_batch_post_requests(
+                "/v1/embeddings".to_string(),
+                vec![json!({"a": 1})],
+                &preference,
+                HttpMethod::POST,
+            )
+            .await
+            .unwrap();
+
+        let (encoding, body) = captured
+            .0
+            .lock()
+            .await
+            .clone()
+            .expect("request should be captured");
+        server.abort();
+        assert_eq!(encoding.as_deref(), Some("zstd"));
+        let decoded = zstd::stream::decode_all(body.as_slice()).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+        assert_eq!(value, json!({"a": 1}));
     }
 }

@@ -9,6 +9,29 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Compression applied to outgoing request bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestCompression {
+    /// zstd compression, sent as `Content-Encoding: zstd`.
+    Zstd,
+}
+
+impl RequestCompression {
+    /// Parse a user-provided compression name (case-insensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "zstd" => Some(Self::Zstd),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zstd => "zstd",
+        }
+    }
+}
+
 /// Explicit caller-owned W3C parent context.
 #[derive(Debug, Clone)]
 pub struct TraceContext {
@@ -38,6 +61,8 @@ pub struct RequestProcessingPreference {
     pub non_retryable_status_codes: Option<HashSet<u16>>,
     pub trace_context: Option<TraceContext>,
     pub send_batch_key: Option<bool>,
+    /// Compression applied to outgoing request bodies.
+    pub compression: Option<RequestCompression>,
 }
 
 impl RequestProcessingPreference {
@@ -68,6 +93,7 @@ impl RequestProcessingPreference {
             non_retryable_status_codes: self.non_retryable_status_codes.clone(),
             trace_context: self.trace_context.clone(),
             send_batch_key: self.send_batch_key.or(Some(false)),
+            compression: self.compression,
         }
     }
 }
@@ -162,6 +188,12 @@ impl RequestProcessingPreference {
         self
     }
 
+    /// Builder pattern: compress outgoing request bodies with the given codec.
+    pub fn with_compression(mut self, value: RequestCompression) -> Self {
+        self.compression = Some(value);
+        self
+    }
+
     /// Builder pattern: set extra headers
     pub fn with_extra_headers(
         mut self,
@@ -234,6 +266,9 @@ pub struct RequestProcessingConfig {
 
     /// Cancellation token for coordinated shutdown
     pub cancel_token: CancellationToken,
+
+    /// Compression applied to outgoing request bodies.
+    pub compression: Option<RequestCompression>,
 
     /// Primary API key to use for requests
     pub api_key_primary: String,
@@ -531,6 +566,7 @@ impl RequestProcessingConfig {
             retry_budget_pct,
             hedge_budget_pct,
             cancel_token: pref.cancel_token.unwrap_or_default(),
+            compression: pref.compression,
             api_key_primary,
             extra_headers,
             non_retryable_status_codes,

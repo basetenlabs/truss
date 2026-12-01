@@ -4,7 +4,7 @@ use baseten_performance_client_core::{
   CancellationToken as CoreCancellationToken, ClientError, CoreClassificationResponse,
   CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse, CoreRerankResponse, Endpoint as CoreEndpoint,
   EndpointConfig as CoreEndpointConfig, EndpointPool as CoreEndpointPool, EndpointPoolConfig,
-  HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore,
+  HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore, RequestCompression,
   RequestProcessingPreference as RustRequestProcessingPreference, DEFAULT_BATCH_SIZE,
   DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S, DEFAULT_TIMEOUT_IS_NO_VOTE,
   HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
@@ -255,6 +255,7 @@ impl RequestProcessingPreference {
     non_retryable_status_codes: Option<Vec<u16>>,
     trace_context: Option<TraceContext>,
     send_batch_key: Option<bool>,
+    compression: Option<String>,
   ) -> Self {
     let non_retryable_status_codes: Option<HashSet<u16>> =
       non_retryable_status_codes.map(|codes| codes.into_iter().collect());
@@ -279,6 +280,7 @@ impl RequestProcessingPreference {
         tracestate: context.tracestate,
       }),
       send_batch_key,
+      compression: compression.as_deref().and_then(RequestCompression::parse),
     };
 
     // Apply defaults using the same method as Rust core
@@ -349,6 +351,16 @@ impl RequestProcessingPreference {
   #[napi(getter)]
   pub fn send_batch_key(&self) -> bool {
     self.complete.send_batch_key.unwrap_or(false)
+  }
+
+  #[napi(setter)]
+  pub fn set_compression(&mut self, value: Option<String>) {
+    self.complete.compression = value.as_deref().and_then(RequestCompression::parse);
+  }
+
+  #[napi(getter)]
+  pub fn compression(&self) -> Option<String> {
+    self.complete.compression.map(|c| c.as_str().to_string())
   }
 
   #[napi(getter)]

@@ -6,8 +6,9 @@ use baseten_performance_client_core::{
     CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse, CoreRerankResult,
     Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
     EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
-    PerformanceClientCore, RequestProcessingPreference as RustRequestProcessingPreference,
-    DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
+    PerformanceClientCore, RequestCompression,
+    RequestProcessingPreference as RustRequestProcessingPreference, DEFAULT_BATCH_SIZE,
+    DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
     DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS,
     RETRY_BUDGET_PERCENTAGE,
 };
@@ -571,6 +572,7 @@ pub struct RequestProcessingPreference {
     pub trace_context: Option<TraceContext>,
     #[pyo3(get, set)]
     pub send_batch_key: bool,
+    pub compression: Option<String>,
 }
 
 impl RequestProcessingPreference {
@@ -599,6 +601,10 @@ impl RequestProcessingPreference {
             non_retryable_status_codes,
             trace_context: self.trace_context.as_ref().map(Into::into),
             send_batch_key: Some(self.send_batch_key),
+            compression: self
+                .compression
+                .as_deref()
+                .and_then(RequestCompression::parse),
         }
     }
 }
@@ -609,6 +615,17 @@ fn rust_preference_from_py(
     preference
         .map(RequestProcessingPreference::to_rust_preference)
         .unwrap_or_default()
+}
+
+fn parse_compression(value: Option<String>) -> PyResult<Option<RequestCompression>> {
+    match value {
+        None => Ok(None),
+        Some(name) => RequestCompression::parse(&name).map(Some).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "unsupported compression '{name}'; supported values: 'zstd'"
+            ))
+        }),
+    }
 }
 
 #[pymethods]
@@ -631,7 +648,8 @@ impl RequestProcessingPreference {
         extra_headers = None,
         non_retryable_status_codes = None,
         trace_context = None,
-        send_batch_key = None
+        send_batch_key = None,
+        compression = None
     ))]
     fn new(
         max_concurrent_requests: Option<usize>,
@@ -651,7 +669,9 @@ impl RequestProcessingPreference {
         non_retryable_status_codes: Option<HashSet<u16>>,
         trace_context: Option<TraceContext>,
         send_batch_key: Option<bool>,
-    ) -> Self {
+        compression: Option<String>,
+    ) -> PyResult<Self> {
+        let compression_enum = parse_compression(compression)?;
         let rust_pref = RustRequestProcessingPreference {
             max_concurrent_requests,
             batch_size,
@@ -670,12 +690,13 @@ impl RequestProcessingPreference {
             non_retryable_status_codes,
             trace_context: trace_context.as_ref().map(Into::into),
             send_batch_key,
+            compression: compression_enum,
         };
 
         // Apply defaults using the same method as Rust core
         let complete = rust_pref.with_defaults();
 
-        RequestProcessingPreference {
+        Ok(RequestProcessingPreference {
             max_concurrent_requests: complete
                 .max_concurrent_requests
                 .unwrap_or(DEFAULT_CONCURRENCY),
@@ -695,22 +716,35 @@ impl RequestProcessingPreference {
             non_retryable_status_codes: complete.non_retryable_status_codes.unwrap_or_default(),
             trace_context,
             send_batch_key: complete.send_batch_key.unwrap_or(false),
-        }
+            compression: compression_enum.map(|c| c.as_str().to_string()),
+        })
     }
 
     /// Create a new preference with default values (class method)
     #[classmethod]
     fn default(_cls: &Bound<'_, PyType>) -> PyResult<Self> {
-        Ok(Self::new(
+        Self::new(
             None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            None, None, None,
-        ))
+            None, None, None, None,
+        )
+    }
+
+    /// Compression applied to outgoing request bodies (None or "zstd").
+    #[getter]
+    fn compression(&self) -> Option<String> {
+        self.compression.clone()
+    }
+
+    #[setter]
+    fn set_compression(&mut self, value: Option<String>) -> PyResult<()> {
+        self.compression = parse_compression(value)?.map(|c| c.as_str().to_string());
+        Ok(())
     }
 
     /// Return a string representation
     fn __repr__(&self) -> PyResult<String> {
         Ok(format!(
-            "RequestProcessingPreference(max_concurrent_requests={}, batch_size={}, pin_initial_endpoint_once={}, timeout_s={:.3}, hedge_delay={:?}, total_timeout_s={:?}, hedge_budget_pct={:.3}, retry_budget_pct={:.3}, max_retries={}, initial_backoff_ms={}, non_retryable_status_codes={:?}, send_batch_key={})",
+            "RequestProcessingPreference(max_concurrent_requests={}, batch_size={}, pin_initial_endpoint_once={}, timeout_s={:.3}, hedge_delay={:?}, total_timeout_s={:?}, hedge_budget_pct={:.3}, retry_budget_pct={:.3}, max_retries={}, initial_backoff_ms={}, non_retryable_status_codes={:?}, send_batch_key={}, compression={:?})",
             self.max_concurrent_requests,
             self.batch_size,
             self.pin_initial_endpoint_once,
@@ -722,7 +756,8 @@ impl RequestProcessingPreference {
             self.max_retries,
             self.initial_backoff_ms,
             self.non_retryable_status_codes,
-            self.send_batch_key
+            self.send_batch_key,
+            self.compression
         ))
     }
 

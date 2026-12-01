@@ -240,6 +240,7 @@ class RequestProcessingPreference:
         cancel_token: Optional CancellationToken for cancelling operations.
         extra_headers: Optional dictionary of custom headers to include with all requests.
         send_batch_key: If True, send the call's request ID as x-baseten-batch-key on every request (default: False).
+        compression: Optional request-body compression; None or "zstd" (default: None).
 
     Example:
         >>> # Use all defaults
@@ -291,6 +292,7 @@ class RequestProcessingPreference:
         non_retryable_status_codes: typing.Optional[typing.Set[builtins.int]] = None,
         trace_context: TraceContext | None = None,
         send_batch_key: typing.Optional[bool] = None,
+        compression: typing.Optional[builtins.str] = None,
     ) -> None:
         """
         Initialize a RequestProcessingPreference with optional parameters.
@@ -314,6 +316,8 @@ class RequestProcessingPreference:
             send_batch_key: If True, send the call's request ID as x-baseten-batch-key on every request,
                 so a deployment running active-active across clusters serves the whole call from one
                 cluster (default: False). Cannot be combined with x-baseten-batch-key in extra_headers.
+            compression: Optional request-body compression. Supported: None or "zstd"
+                (sets Content-Encoding: zstd). Default: None.
         """
 
     # Property definitions with type hints
@@ -334,6 +338,7 @@ class RequestProcessingPreference:
     non_retryable_status_codes: typing.Set[builtins.int]
     trace_context: TraceContext | None
     send_batch_key: builtins.bool
+    compression: typing.Optional[builtins.str]
 
     @classmethod
     def default(cls) -> "RequestProcessingPreference":
