@@ -65,12 +65,12 @@ class GitInfo(pydantic.BaseModel):
                     stderr=subprocess.DEVNULL,
                     cwd=git_working_dir,
                 ).strip()
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, FileNotFoundError):
                 return None
 
         latest_commit_sha = run_git_command("rev-parse", "HEAD")
         if not latest_commit_sha:
-            return None  # Not inside a git repo
+            return None  # Git metadata is unavailable.
 
         latest_tag = run_git_command("describe", "--tags", "--abbrev=0") or None
         commits_since_tag = (
