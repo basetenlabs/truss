@@ -39,7 +39,6 @@ pub(crate) async fn send_http_request_with_retry<T, R>(
     client: &Client,
     request_suffix: String,
     payload: T,
-    api_key: String,
     request_timeout: Duration,
     config: &RequestProcessingConfig,
     customer_request_id: CustomerRequestId,
@@ -51,10 +50,10 @@ where
     let customer_request_id_header = customer_request_id.to_string();
     let compression = config.compression;
     let body = encode_bytes(serialize_request_body(&payload)?, compression).await?;
-    let response = send_request_with_retry(&request_suffix, config, |attempt_url| {
+    let response = send_request_with_retry(&request_suffix, config, |attempt_url, token| {
         let mut request_builder = client
             .post(attempt_url)
-            .bearer_auth(&api_key)
+            .bearer_auth(token)
             .header(CONTENT_TYPE, "application/json")
             .body(body.clone())
             .timeout(request_timeout)
@@ -187,7 +186,6 @@ pub(crate) async fn send_http_request_with_headers(
     client: &Client,
     request_suffix: String,
     payload: BatchPayload,
-    api_key: String,
     request_timeout: Duration,
     config: &RequestProcessingConfig,
     customer_request_id: CustomerRequestId,
@@ -211,10 +209,10 @@ pub(crate) async fn send_http_request_with_headers(
         None
     };
     let customer_request_id_header = customer_request_id.to_string();
-    let response = send_request_with_retry(&request_suffix, config, |attempt_url| {
+    let response = send_request_with_retry(&request_suffix, config, |attempt_url, token| {
         let mut request_builder = client
             .request(method.into(), attempt_url)
-            .bearer_auth(&api_key)
+            .bearer_auth(token)
             .timeout(request_timeout)
             .header(CUSTOMER_HEADER_NAME, &customer_request_id_header);
 
@@ -359,7 +357,7 @@ async fn ensure_successful_response(
 async fn send_request_with_retry(
     request_suffix: &str,
     config: &RequestProcessingConfig,
-    build_request: impl Fn(&str) -> reqwest::RequestBuilder,
+    build_request: impl Fn(&str, &str) -> reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, ClientError> {
     let mut retries_done = 0;
     let mut current_backoff = config.initial_backoff;
@@ -382,6 +380,9 @@ async fn send_request_with_retry(
         } else {
             None
         };
+        // Asked per attempt, after any wait for a retry permit, so a retry does not
+        // send a token that expired during its backoff or while queued.
+        let token = config.credential.token().await?;
 
         // Only hedge on the first request (retries_done <= 1)
         let should_hedge = retries_done <= 1
@@ -397,16 +398,19 @@ async fn send_request_with_retry(
         }
 
         let response_result: Result<reqwest::Response, ClientError> = if should_hedge {
-            let request_builder = build_request(&attempt_url);
+            let request_builder = build_request(&attempt_url, &token);
             let (hedge_url, hedge_selection) =
                 config.select_hedge_url(request_suffix, selected_endpoint_index);
-            let hedge_builder = build_request(&hedge_url);
+            let hedge_builder = build_request(&hedge_url, &token);
             let _ = hedge_selection;
             send_request_with_hedging(request_builder, hedge_builder, config).await
         } else {
-            build_request(&attempt_url).send().await.map_err(|e| {
-                convert_reqwest_error_with_customer_id(e, config.customer_request_id.clone())
-            })
+            build_request(&attempt_url, &token)
+                .send()
+                .await
+                .map_err(|e| {
+                    convert_reqwest_error_with_customer_id(e, config.customer_request_id.clone())
+                })
         };
 
         // Decide retry exactly once per iteration.
@@ -417,6 +421,9 @@ async fn send_request_with_retry(
                 if status.is_success() {
                     return Ok(resp);
                 }
+                config
+                    .credential
+                    .note_refusal(status, resp.headers(), &token);
 
                 let retryable = is_retryable_status(status.as_u16(), config);
                 let should_retry = retryable && retries_done < max_retries;
@@ -629,13 +636,18 @@ fn is_retryable_status(status: u16, config: &RequestProcessingConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::{Credential, ProvidedToken, TokenProvider};
     use crate::cancellation::CancellationToken;
     use crate::http::HttpMethod;
     use crate::{PerformanceClientCore, RequestCompression, RequestProcessingPreference};
+    use async_trait::async_trait;
+    use axum::http::StatusCode;
     use axum::{body::Body, extract::State, http::HeaderMap, routing::post, Router};
     use bytes::Bytes;
     use futures::{stream, StreamExt};
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Mutex;
     use std::{convert::Infallible, sync::Arc, task::Poll};
     use tokio::{net::TcpListener, sync::Notify, task::JoinHandle, time::timeout};
 
@@ -815,6 +827,89 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(),
             payload
+        );
+    }
+
+    /// Records whether the retry permits had been released when each token was handed out.
+    struct RecordingTokenProvider {
+        released: Arc<AtomicBool>,
+        released_at_call: Mutex<Vec<bool>>,
+    }
+
+    #[async_trait]
+    impl TokenProvider for RecordingTokenProvider {
+        async fn token(&self, _refused_token: Option<String>) -> Result<String, ClientError> {
+            let mut calls = self.released_at_call.lock().unwrap();
+            calls.push(self.released.load(Ordering::SeqCst));
+            Ok(format!("token-{}", calls.len()))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_retry_asks_for_its_token_after_waiting_for_a_retry_permit() {
+        // Fails the first request so the client retries once.
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let app = Router::new().route(
+            "/auth",
+            post(move || {
+                let seen = seen.clone();
+                async move {
+                    if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    } else {
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let released = Arc::new(AtomicBool::new(false));
+        let provider = Arc::new(RecordingTokenProvider {
+            released: released.clone(),
+            released_at_call: Mutex::new(Vec::new()),
+        });
+        let config = RequestProcessingPreference::new()
+            .with_max_retries(1)
+            .with_initial_backoff_ms(MIN_BACKOFF_MS)
+            .pair_with_credential_validate_and_convert(
+                base_url,
+                1,
+                Credential::TokenProvider(Arc::new(ProvidedToken::new(provider.clone()))),
+            )
+            .unwrap();
+
+        // Hold every retry permit so the retry queues, then release them later.
+        let (_, selection) = config.select_attempt_url("/auth", &[]);
+        let semaphore = selection.retry_attempt_semaphore.clone();
+        let permits = semaphore
+            .clone()
+            .acquire_many_owned(semaphore.available_permits() as u32)
+            .await
+            .unwrap();
+        let release = released.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            release.store(true, Ordering::SeqCst);
+            drop(permits);
+        });
+
+        let client = reqwest::Client::new();
+        let response = send_request_with_retry("/auth", &config, |url, token| {
+            client.post(url).bearer_auth(token)
+        })
+        .await
+        .unwrap();
+
+        assert!(response.status().is_success());
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        // The first attempt needs no permit; the retry's token comes after the wait.
+        assert_eq!(
+            *provider.released_at_call.lock().unwrap(),
+            vec![false, true]
         );
     }
 }
