@@ -6,7 +6,7 @@ use baseten_performance_client_core::{
     CoreOpenAIEmbeddingData, CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse,
     CoreRerankResult, Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
     EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
-    PerformanceClientCore, RequestCompression,
+    PerformanceClientCore, RequestBodyFormat, RequestCompression,
     RequestProcessingPreference as RustRequestProcessingPreference, TokenProvider,
     DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
     DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS,
@@ -702,6 +702,7 @@ pub struct RequestProcessingPreference {
     #[pyo3(get, set)]
     pub send_batch_key: bool,
     pub compression: Option<String>,
+    request_body_format: RequestBodyFormat,
 }
 
 impl RequestProcessingPreference {
@@ -733,6 +734,7 @@ impl RequestProcessingPreference {
             }),
             send_batch_key: complete.send_batch_key.unwrap_or(false),
             compression: complete.compression.map(|codec| codec.as_str().to_string()),
+            request_body_format: complete.request_body_format.unwrap_or_default(),
         }
     }
 
@@ -765,6 +767,7 @@ impl RequestProcessingPreference {
                 .compression
                 .as_deref()
                 .and_then(RequestCompression::parse),
+            request_body_format: Some(self.request_body_format),
         }
     }
 }
@@ -788,6 +791,15 @@ fn parse_compression(value: Option<String>) -> PyResult<Option<RequestCompressio
     }
 }
 
+fn parse_request_body_format(value: Option<&str>) -> PyResult<RequestBodyFormat> {
+    let value = value.unwrap_or("json");
+    RequestBodyFormat::parse(value).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "unsupported request body format '{value}'; supported values: 'json', 'msgpack'"
+        ))
+    })
+}
+
 #[pymethods]
 impl RequestProcessingPreference {
     #[new]
@@ -809,7 +821,8 @@ impl RequestProcessingPreference {
         non_retryable_status_codes = None,
         trace_context = None,
         send_batch_key = None,
-        compression = None
+        compression = None,
+        request_body_format = None
     ))]
     fn new(
         max_concurrent_requests: Option<usize>,
@@ -830,6 +843,7 @@ impl RequestProcessingPreference {
         trace_context: Option<TraceContext>,
         send_batch_key: Option<bool>,
         compression: Option<String>,
+        request_body_format: Option<&str>,
     ) -> PyResult<Self> {
         let compression_enum = parse_compression(compression)?;
         let rust_pref = RustRequestProcessingPreference {
@@ -851,6 +865,7 @@ impl RequestProcessingPreference {
             trace_context: trace_context.as_ref().map(Into::into),
             send_batch_key,
             compression: compression_enum,
+            request_body_format: Some(parse_request_body_format(request_body_format)?),
         };
 
         Ok(Self::from_rust_preference(rust_pref))
@@ -873,6 +888,18 @@ impl RequestProcessingPreference {
     #[setter]
     fn set_compression(&mut self, value: Option<String>) -> PyResult<()> {
         self.compression = parse_compression(value)?.map(|c| c.as_str().to_string());
+        Ok(())
+    }
+
+    /// Serialization format for outgoing request bodies ("json" or "msgpack").
+    #[getter]
+    fn request_body_format(&self) -> &'static str {
+        self.request_body_format.as_str()
+    }
+
+    #[setter]
+    fn set_request_body_format(&mut self, value: Option<&str>) -> PyResult<()> {
+        self.request_body_format = parse_request_body_format(value)?;
         Ok(())
     }
 

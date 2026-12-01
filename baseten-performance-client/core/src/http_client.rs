@@ -2,7 +2,7 @@ use crate::cancellation::JoinSetGuard;
 use crate::constants::*;
 use crate::customer_request_id::CustomerRequestId;
 use crate::errors::{convert_reqwest_error_with_customer_id, ClientError};
-use crate::split_policy::{RequestCompression, RequestProcessingConfig};
+use crate::split_policy::{RequestBodyFormat, RequestCompression, RequestProcessingConfig};
 use crate::utils::try_consume_budget;
 
 use bytes::Bytes;
@@ -49,12 +49,13 @@ where
 {
     let customer_request_id_header = customer_request_id.to_string();
     let compression = config.compression;
-    let body = encode_bytes(serialize_request_body(&payload)?, compression).await?;
+    let format = config.request_body_format;
+    let body = encode_bytes(serialize_request_body(&payload, format)?, compression).await?;
     let response = send_request_with_retry(&request_suffix, config, |attempt_url, token| {
         let mut request_builder = client
             .post(attempt_url)
             .bearer_auth(token)
-            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_TYPE, format.content_type())
             .body(body.clone())
             .timeout(request_timeout)
             .header(CUSTOMER_HEADER_NAME, &customer_request_id_header);
@@ -97,7 +98,7 @@ where
 /// One batch_post request body.
 pub enum BatchPayload {
     Json(serde_json::Value),
-    /// Already encoded JSON; sent byte for byte, not validated here.
+    /// Already encoded JSON. Reused in JSON mode, or transcoded in MessagePack mode.
     Raw(bytes::Bytes),
 }
 
@@ -118,12 +119,21 @@ static REQUEST_COMPRESSION_SLOTS: Lazy<Semaphore> = Lazy::new(|| {
     Semaphore::new(slots)
 });
 
-fn serialize_request_body<T: serde::Serialize>(payload: &T) -> Result<Bytes, ClientError> {
-    serde_json::to_vec(payload)
-        .map(Bytes::from)
-        .map_err(|error| {
-            ClientError::Serialization(format!("Failed to serialize request body: {error}"))
-        })
+fn serialize_request_body<T: serde::Serialize>(
+    payload: &T,
+    format: RequestBodyFormat,
+) -> Result<Bytes, ClientError> {
+    let bytes = match format {
+        RequestBodyFormat::Json => serde_json::to_vec(payload).map_err(|error| {
+            ClientError::Serialization(format!("Failed to serialize request body as JSON: {error}"))
+        })?,
+        RequestBodyFormat::MessagePack => rmp_serde::to_vec_named(payload).map_err(|error| {
+            ClientError::Serialization(format!(
+                "Failed to serialize request body as MessagePack: {error}"
+            ))
+        })?,
+    };
+    Ok(Bytes::from(bytes))
 }
 
 async fn encode_bytes(
@@ -199,10 +209,19 @@ pub(crate) async fn send_http_request_with_headers(
         ACCEPT_JSON_OR_MSGPACK
     };
     let compression = config.compression;
+    let format = config.request_body_format;
     let body = if method.has_body() {
         let bytes = match payload {
+            BatchPayload::Raw(body) if format == RequestBodyFormat::MessagePack => {
+                let value: serde_json::Value = serde_json::from_slice(&body).map_err(|error| {
+                    ClientError::Serialization(format!(
+                        "Failed to parse JSON request bytes for MessagePack: {error}"
+                    ))
+                })?;
+                serialize_request_body(&value, format)?
+            }
             BatchPayload::Raw(body) => body,
-            BatchPayload::Json(value) => serialize_request_body(&value)?,
+            BatchPayload::Json(value) => serialize_request_body(&value, format)?,
         };
         Some(encode_bytes(bytes, compression).await?)
     } else {
@@ -222,7 +241,7 @@ pub(crate) async fn send_http_request_with_headers(
 
         if let Some(ref body) = body {
             request_builder = request_builder
-                .header(CONTENT_TYPE, "application/json")
+                .header(CONTENT_TYPE, format.content_type())
                 .body(body.clone());
             if let Some(compression) = compression {
                 request_builder = request_builder.header(CONTENT_ENCODING, compression.as_str());
@@ -743,10 +762,10 @@ mod tests {
     }
 
     async fn captured_request(
-        compression: RequestCompression,
+        preference: &RequestProcessingPreference,
         payload: serde_json::Value,
-    ) -> (Option<String>, Vec<u8>) {
-        type Capture = Option<(Option<String>, Vec<u8>)>;
+    ) -> (HeaderMap, Bytes) {
+        type Capture = Option<(HeaderMap, Bytes)>;
 
         #[derive(Clone)]
         struct Captured(Arc<tokio::sync::Mutex<Capture>>);
@@ -757,11 +776,7 @@ mod tests {
                 "/v1/embeddings",
                 post(
                     |State(state): State<Captured>, headers: HeaderMap, body: Bytes| async move {
-                        let encoding = headers
-                            .get("content-encoding")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_string);
-                        *state.0.lock().await = Some((encoding, body.to_vec()));
+                        *state.0.lock().await = Some((headers, body));
                         axum::Json(json!({"ok": true}))
                     },
                 ),
@@ -780,12 +795,11 @@ mod tests {
             None,
         )
         .unwrap();
-        let preference = RequestProcessingPreference::new().with_compression(compression);
         client
             .process_batch_post_requests(
                 "/v1/embeddings".to_string(),
                 vec![payload],
-                &preference,
+                preference,
                 HttpMethod::POST,
             )
             .await
@@ -804,9 +818,12 @@ mod tests {
     #[tokio::test]
     async fn compresses_request_body_with_zstd() {
         let payload = json!({"a": 1});
-        let (encoding, body) = captured_request(RequestCompression::Zstd, payload.clone()).await;
-        assert_eq!(encoding.as_deref(), Some("zstd"));
-        let decoded = zstd::stream::decode_all(body.as_slice()).unwrap();
+        let preference =
+            RequestProcessingPreference::new().with_compression(RequestCompression::Zstd);
+        let (headers, body) = captured_request(&preference, payload.clone()).await;
+        assert_eq!(headers[CONTENT_ENCODING], "zstd");
+        assert_eq!(headers[CONTENT_TYPE], "application/json");
+        let decoded = zstd::stream::decode_all(body.as_ref()).unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(),
             payload
@@ -816,17 +833,52 @@ mod tests {
     #[tokio::test]
     async fn compresses_large_request_body_with_brotli() {
         let payload = json!({"a": "x".repeat(REQUEST_COMPRESSION_BLOCKING_THRESHOLD)});
-        let (encoding, body) = captured_request(RequestCompression::Brotli, payload.clone()).await;
-        assert_eq!(encoding.as_deref(), Some("br"));
+        let preference =
+            RequestProcessingPreference::new().with_compression(RequestCompression::Brotli);
+        let (headers, body) = captured_request(&preference, payload.clone()).await;
+        assert_eq!(headers[CONTENT_ENCODING], "br");
         let mut decoded = Vec::new();
         std::io::Read::read_to_end(
-            &mut brotli::Decompressor::new(body.as_slice(), 4096),
+            &mut brotli::Decompressor::new(body.as_ref(), 4096),
             &mut decoded,
         )
         .unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(),
             payload
+        );
+    }
+
+    #[tokio::test]
+    async fn compresses_messagepack_request_body_with_zstd() {
+        let payload = json!({"input": ["one", "two"]});
+        let preference = RequestProcessingPreference::new()
+            .with_request_body_format(RequestBodyFormat::MessagePack)
+            .with_compression(RequestCompression::Zstd);
+        let (headers, body) = captured_request(&preference, payload.clone()).await;
+        assert_eq!(headers[CONTENT_TYPE], "application/msgpack");
+        assert_eq!(headers[CONTENT_ENCODING], "zstd");
+        assert_eq!(headers[ACCEPT], ACCEPT_JSON_OR_MSGPACK);
+        let decoded = zstd::stream::decode_all(body.as_ref()).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<serde_json::Value>(&decoded).unwrap(),
+            payload,
+        );
+    }
+
+    #[test]
+    fn serializes_typed_messagepack_request_as_named_map() {
+        #[derive(serde::Serialize)]
+        struct Payload {
+            input: Vec<String>,
+        }
+        let payload = Payload {
+            input: vec!["one".into()],
+        };
+        let body = serialize_request_body(&payload, RequestBodyFormat::MessagePack).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"input": ["one"]}),
         );
     }
 

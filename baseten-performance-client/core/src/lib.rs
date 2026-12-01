@@ -23,7 +23,9 @@ pub use endpoint_routing::{
 };
 pub use errors::ClientError;
 pub use http::*;
-pub use split_policy::{RequestCompression, RequestProcessingPreference, TraceContext};
+pub use split_policy::{
+    RequestBodyFormat, RequestCompression, RequestProcessingPreference, TraceContext,
+};
 pub use utils::*;
 
 /// Initialize tracing with default WARN level

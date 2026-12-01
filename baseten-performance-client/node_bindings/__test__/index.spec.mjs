@@ -323,3 +323,35 @@ test('credentials are validated when the client is created', (t) => {
     {message: /accessToken\(options\) method/},
   )
 })
+
+test('requestBodyFormat opts into MessagePack without changing the response format', async (t) => {
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      contentType: req.headers['content-type'],
+      accept: req.headers.accept,
+      body: Buffer.concat(chunks).toString('hex'),
+    }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const client = new PerformanceClient(`http://127.0.0.1:${server.address().port}`, 'test-key')
+    const preference = new RequestProcessingPreference()
+    t.is(preference.requestBodyFormat, 'json')
+    preference.requestBodyFormat = 'msgpack'
+    const { data } = await client.batchPost('/echo', [{ x: 1 }], preference)
+    t.deepEqual(data, [{
+      contentType: 'application/msgpack',
+      accept: 'application/json, application/msgpack',
+      body: '81a17801',
+    }])
+    t.throws(() => { preference.requestBodyFormat = 'yaml' }, { message: /unsupported request body format/ })
+    preference.requestBodyFormat = null
+    t.is(preference.requestBodyFormat, 'json')
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})

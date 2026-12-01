@@ -10,6 +10,39 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Serialization format for outgoing request bodies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RequestBodyFormat {
+    #[default]
+    Json,
+    MessagePack,
+}
+
+impl RequestBodyFormat {
+    /// Parse a user-provided format name (case-insensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "json" => Some(Self::Json),
+            "msgpack" | "messagepack" => Some(Self::MessagePack),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::MessagePack => "msgpack",
+        }
+    }
+
+    pub(crate) fn content_type(self) -> &'static str {
+        match self {
+            Self::Json => "application/json",
+            Self::MessagePack => "application/msgpack",
+        }
+    }
+}
+
 /// Compression applied to outgoing request bodies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestCompression {
@@ -68,6 +101,8 @@ pub struct RequestProcessingPreference {
     pub send_batch_key: Option<bool>,
     /// Compression applied to outgoing request bodies.
     pub compression: Option<RequestCompression>,
+    /// Request body format. Defaults to JSON.
+    pub request_body_format: Option<RequestBodyFormat>,
 }
 
 impl RequestProcessingPreference {
@@ -99,6 +134,7 @@ impl RequestProcessingPreference {
             trace_context: self.trace_context.clone(),
             send_batch_key: self.send_batch_key.or(Some(false)),
             compression: self.compression,
+            request_body_format: self.request_body_format,
         }
     }
 }
@@ -199,6 +235,12 @@ impl RequestProcessingPreference {
         self
     }
 
+    /// Select the request body format independently of response negotiation.
+    pub fn with_request_body_format(mut self, value: RequestBodyFormat) -> Self {
+        self.request_body_format = Some(value);
+        self
+    }
+
     /// Builder pattern: set extra headers
     pub fn with_extra_headers(
         mut self,
@@ -289,6 +331,7 @@ pub struct RequestProcessingConfig {
 
     /// Compression applied to outgoing request bodies.
     pub compression: Option<RequestCompression>,
+    pub request_body_format: RequestBodyFormat,
 
     /// Primary API key to use for requests; empty when a token provider supplies the token
     pub api_key_primary: String,
@@ -602,6 +645,20 @@ impl RequestProcessingConfig {
             ));
         }
 
+        let request_body_format = pref.request_body_format.unwrap_or_default();
+        if request_body_format == RequestBodyFormat::MessagePack {
+            if let Some(header) = extra_headers.as_ref().and_then(|headers| {
+                headers.keys().find(|key| {
+                    key.eq_ignore_ascii_case("content-type")
+                        || key.eq_ignore_ascii_case("content-length")
+                })
+            }) {
+                return Err(ClientError::InvalidParameter(format!(
+                    "MessagePack request bodies cannot be combined with {header} in extra_headers"
+                )));
+            }
+        }
+
         Ok(RequestProcessingConfig {
             customer_request_id,
             max_concurrent_requests,
@@ -620,6 +677,7 @@ impl RequestProcessingConfig {
             hedge_budget_pct,
             cancel_token: pref.cancel_token.unwrap_or_default(),
             compression: pref.compression,
+            request_body_format,
             api_key_primary,
             credential,
             extra_headers,
