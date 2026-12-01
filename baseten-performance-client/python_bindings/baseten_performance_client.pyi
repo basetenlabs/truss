@@ -241,6 +241,7 @@ class RequestProcessingPreference:
         extra_headers: Optional dictionary of custom headers to include with all requests.
         send_batch_key: If True, send the call's request ID as x-baseten-batch-key on every request (default: False).
         compression: Optional request-body compression; None, "zstd", or "br"/"brotli" (default: None).
+        request_body_format: Outgoing body format, "json" (default) or "msgpack".
 
     Example:
         >>> # Use all defaults
@@ -293,6 +294,7 @@ class RequestProcessingPreference:
         trace_context: TraceContext | None = None,
         send_batch_key: typing.Optional[bool] = None,
         compression: typing.Optional[builtins.str] = None,
+        request_body_format: typing.Optional[builtins.str] = None,
     ) -> None:
         """
         Initialize a RequestProcessingPreference with optional parameters.
@@ -318,6 +320,7 @@ class RequestProcessingPreference:
                 cluster (default: False). Cannot be combined with x-baseten-batch-key in extra_headers.
             compression: Optional request-body compression. Supported: None, "zstd"
                 (Content-Encoding: zstd), or "br"/"brotli" (Content-Encoding: br). Default: None.
+            request_body_format: Outgoing body format, "json" (default) or "msgpack".
         """
 
     # Property definitions with type hints
@@ -339,6 +342,11 @@ class RequestProcessingPreference:
     trace_context: TraceContext | None
     send_batch_key: builtins.bool
     compression: typing.Optional[builtins.str]
+
+    @property
+    def request_body_format(self) -> builtins.str: ...
+    @request_body_format.setter
+    def request_body_format(self, value: typing.Optional[builtins.str]) -> None: ...
 
     @classmethod
     def default(cls) -> "RequestProcessingPreference":
@@ -758,7 +766,7 @@ class PerformanceClient:
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
                       A `bytes` item must be UTF-8 encoded JSON (e.g. from orjson.dumps). It is
-                      sent byte for byte and skips the conversion that runs while holding the GIL.
+                      sent byte for byte in JSON mode and converted to MessagePack in MessagePack mode.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".
@@ -951,7 +959,7 @@ class PerformanceClient:
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
                       A `bytes` item must be UTF-8 encoded JSON (e.g. from orjson.dumps). It is
-                      sent byte for byte and skips the conversion that runs while holding the GIL.
+                      sent byte for byte in JSON mode and converted to MessagePack in MessagePack mode.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".

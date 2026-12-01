@@ -515,6 +515,7 @@ new RequestProcessingPreference(maxConcurrentRequests?, batchSize?, timeoutS?, m
 - `traceContext` (TraceContext, optional): W3C trace context to forward to the model
 - `sendBatchKey` (boolean, optional): Send the call's request ID as `x-baseten-batch-key` on every request, so a deployment running active-active across clusters serves the whole call from one cluster (default: false). Cannot be combined with `x-baseten-batch-key` in `extraHeaders`. Also settable as `preference.sendBatchKey = true`
 - `compression` (string, optional): Compress request bodies. Supported: `"zstd"` (`Content-Encoding: zstd`) or `"br"`/`"brotli"` (`Content-Encoding: br`); `null`/`undefined` disables it (default: undefined). Cannot be combined with a `Content-Encoding` entry in `extraHeaders`. Also settable as `preference.compression = "zstd"`
+- `requestBodyFormat` (string, optional) defaults to `"json"`. Set `preference.requestBodyFormat = "msgpack"` for an endpoint that accepts MessagePack request bodies. The client sets `Content-Type: application/msgpack` and handles response negotiation separately.
 
 ### Methods
 

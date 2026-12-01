@@ -5,7 +5,7 @@ use baseten_performance_client_core::{
   CoreClassificationResponse, CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse,
   CoreRerankResponse, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
   EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
-  PerformanceClientCore, RequestCompression,
+  PerformanceClientCore, RequestBodyFormat, RequestCompression,
   RequestProcessingPreference as RustRequestProcessingPreference, TokenProvider,
   DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
   DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
@@ -390,6 +390,15 @@ fn parse_compression(value: Option<String>) -> napi::Result<Option<RequestCompre
   }
 }
 
+fn parse_request_body_format(value: Option<&str>) -> napi::Result<RequestBodyFormat> {
+  let value = value.unwrap_or("json");
+  RequestBodyFormat::parse(value).ok_or_else(|| {
+    create_napi_error(&format!(
+      "unsupported request body format '{value}'; supported values: 'json', 'msgpack'"
+    ))
+  })
+}
+
 /// Provides sensible defaults and getters for all properties.
 #[napi]
 pub struct RequestProcessingPreference {
@@ -419,6 +428,7 @@ impl RequestProcessingPreference {
     trace_context: Option<TraceContext>,
     send_batch_key: Option<bool>,
     compression: Option<String>,
+    request_body_format: Option<String>,
   ) -> napi::Result<Self> {
     let non_retryable_status_codes: Option<HashSet<u16>> =
       non_retryable_status_codes.map(|codes| codes.into_iter().collect());
@@ -444,6 +454,7 @@ impl RequestProcessingPreference {
       }),
       send_batch_key,
       compression: parse_compression(compression)?,
+      request_body_format: Some(parse_request_body_format(request_body_format.as_deref())?),
     };
 
     // Apply defaults using the same method as Rust core
@@ -525,6 +536,22 @@ impl RequestProcessingPreference {
   #[napi(getter)]
   pub fn compression(&self) -> Option<String> {
     self.complete.compression.map(|c| c.as_str().to_string())
+  }
+
+  #[napi(setter)]
+  pub fn set_request_body_format(&mut self, value: Option<String>) -> napi::Result<()> {
+    self.complete.request_body_format = Some(parse_request_body_format(value.as_deref())?);
+    Ok(())
+  }
+
+  #[napi(getter)]
+  pub fn request_body_format(&self) -> String {
+    self
+      .complete
+      .request_body_format
+      .unwrap_or_default()
+      .as_str()
+      .to_owned()
   }
 
   #[napi(getter)]

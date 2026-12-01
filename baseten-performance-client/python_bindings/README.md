@@ -158,6 +158,11 @@ Comparison against `pip install openai` for `/v1/embeddings`. Tested with the `.
 
 The batch_post method is generic. It can be used to send POST requests to any URL, not limited to Baseten endpoints. The input and output can be any JSON item.
 
+Requests use JSON by default. For an endpoint that accepts MessagePack, pass
+`RequestProcessingPreference(request_body_format="msgpack")`. The client sets
+`Content-Type: application/msgpack` and handles response negotiation separately.
+Pre-serialized JSON bytes are converted to MessagePack when this option is enabled.
+
 #### Synchronous Batch POST
 ```python
 from baseten_performance_client import RequestProcessingPreference
