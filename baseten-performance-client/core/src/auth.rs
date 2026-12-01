@@ -3,6 +3,7 @@ use crate::errors::ClientError;
 use async_trait::async_trait;
 use reqwest::header::{HeaderMap, WWW_AUTHENTICATE};
 use reqwest::StatusCode;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -42,9 +43,9 @@ pub enum Credential {
 }
 
 impl Credential {
-    pub async fn token(&self) -> Result<String, ClientError> {
+    pub async fn token(&self) -> Result<Cow<'_, str>, ClientError> {
         match self {
-            Credential::ApiKey(key) => Ok(key.clone()),
+            Credential::ApiKey(key) => Ok(Cow::Borrowed(key)),
             Credential::TokenProvider(provided) => {
                 let refused_token = provided.refused_token.lock().unwrap().take();
                 let token = provided.provider.token(refused_token).await?;
@@ -53,7 +54,7 @@ impl Credential {
                         "token provider returned an empty token".to_string(),
                     ));
                 }
-                Ok(token)
+                Ok(Cow::Owned(token))
             }
         }
     }
