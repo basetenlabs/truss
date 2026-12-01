@@ -28,6 +28,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true }
+zstd = "0.13"
+brotli = "9"
 futures = { workspace = true }
 once_cell = { workspace = true }
 rand = { workspace = true }
