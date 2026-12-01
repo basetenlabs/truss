@@ -14,7 +14,7 @@ pub mod utils;
 // JoinSetGuard is internal only - not reexported
 pub use auth::{Credential, ProvidedToken, TokenProvider};
 pub use cancellation::CancellationToken;
-pub use client::{HttpClientWrapper, PerformanceClientCore};
+pub use client::{BatchPostItem, BatchPostStream, HttpClientWrapper, PerformanceClientCore};
 pub use constants::*;
 pub use endpoint_routing::{
     Endpoint, EndpointConfig, EndpointHealthCheckConfig, EndpointHealthConfig,

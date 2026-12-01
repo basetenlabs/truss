@@ -7,6 +7,7 @@ use axum::{
 };
 use baseten_performance_client_core::split_policy::{Combinable, SplitPolicy, Splittable};
 use baseten_performance_client_core::*;
+use futures::TryStreamExt;
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1323,6 +1324,33 @@ async fn test_token_provider_is_asked_for_every_request() {
     let expected: HashSet<String> = (1..=3).map(|i| format!("Bearer token-{i}")).collect();
     assert_eq!(seen, expected);
     assert_eq!(provider.calls(), 3);
+}
+
+#[tokio::test]
+async fn test_batch_post_as_completed_uses_token_provider_for_each_request() {
+    let server = start_auth_server(&[], None).await;
+    let provider = CountingTokenProvider::new(vec![]);
+    let client = token_provider_client(&server.base_url, provider.clone());
+    let results: Vec<_> = client
+        .process_batch_post_as_completed(
+            "/auth".to_string(),
+            vec![json!({}); 3],
+            &single_request_preference(),
+            HttpMethod::POST,
+            false,
+        )
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+
+    assert_eq!(results.len(), 3);
+    assert_eq!(provider.calls(), 3);
+    let seen = server.seen_authorization.lock().await;
+    assert_eq!(
+        seen.iter().map(String::as_str).collect::<HashSet<_>>(),
+        HashSet::from(["Bearer token-1", "Bearer token-2", "Bearer token-3"])
+    );
 }
 
 #[tokio::test]

@@ -1,10 +1,10 @@
 #![allow(clippy::too_many_arguments)]
 
 use baseten_performance_client_core::{
-    CancellationToken as CoreCancellationToken, ClientError, CoreClassificationResponse,
-    CoreClassificationResult, CoreEmbeddingVariant, CoreOpenAIEmbeddingData,
-    CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse, CoreRerankResult,
-    Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
+    BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
+    CoreClassificationResponse, CoreClassificationResult, CoreEmbeddingVariant,
+    CoreOpenAIEmbeddingData, CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse,
+    CoreRerankResult, Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
     EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
     PerformanceClientCore, RequestCompression,
     RequestProcessingPreference as RustRequestProcessingPreference, TokenProvider,
@@ -15,10 +15,11 @@ use baseten_performance_client_core::{
 
 use async_trait::async_trait;
 use baseten_performance_client_core::http_client::BatchPayload;
+use futures::stream::{self, AbortHandle, Abortable, StreamExt, TryStreamExt};
 use ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2};
 use once_cell::sync::Lazy;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyStopAsyncIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyType};
@@ -26,6 +27,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
+use tokio::sync::Mutex;
 
 impl Default for CancellationToken {
     fn default() -> Self {
@@ -405,6 +407,80 @@ struct BatchPostResponse {
     total_time: f64,
     individual_request_times: Vec<f64>,
     response_headers: Vec<PyObject>,
+}
+
+/// One completed request from an asynchronous batch POST.
+#[pyclass(get_all)]
+struct BatchPostItem {
+    index: usize,
+    data: PyObject,
+    response_headers: std::collections::HashMap<String, String>,
+    duration: f64,
+}
+
+#[pyclass]
+struct AsyncBatchPostIterator {
+    stream: Arc<Mutex<Option<BatchPostStream>>>,
+    abort: AbortHandle,
+}
+
+impl Drop for AsyncBatchPostIterator {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+#[pymethods]
+impl AsyncBatchPostIterator {
+    fn __aiter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let stream = Arc::clone(&self.stream);
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let mut slot = stream.lock().await;
+            let Some(mut batch) = slot.take() else {
+                return Err(PyStopAsyncIteration::new_err(()));
+            };
+            let item = batch
+                .next()
+                .await
+                .ok_or_else(|| PyStopAsyncIteration::new_err(()))?
+                .map_err(PerformanceClient::convert_core_error_to_py_err)?;
+            let response = Python::with_gil(|py| -> PyResult<_> {
+                let data = pythonize::pythonize(py, &item.data)
+                    .map_err(|error| {
+                        PyValueError::new_err(format!(
+                            "Failed to pythonize response data at index {}: {error}",
+                            item.index,
+                        ))
+                    })?
+                    .unbind();
+                Py::new(
+                    py,
+                    BatchPostItem {
+                        index: item.index,
+                        data,
+                        response_headers: item.response_headers,
+                        duration: item.duration.as_secs_f64(),
+                    },
+                )
+            })?;
+            *slot = Some(batch);
+            Ok(response)
+        })
+    }
+
+    /// Abort pending requests for this iterator and release its batch.
+    fn aclose<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.abort.abort();
+        let stream = Arc::clone(&self.stream);
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            stream.lock().await.take();
+            Ok(())
+        })
+    }
 }
 
 #[pyclass(name = "HttpClientWrapper")]
@@ -1557,6 +1633,47 @@ impl PerformanceClient {
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)
     }
+
+    /// Yield one response at a time in completion order.
+    #[pyo3(signature = (url_path, payloads, preference = None, method = None, raw_bytes = false))]
+    fn async_batch_post_as_completed(
+        &self,
+        py: Python<'_>,
+        url_path: String,
+        payloads: Vec<PyObject>,
+        preference: Option<&RequestProcessingPreference>,
+        method: Option<String>,
+        raw_bytes: bool,
+    ) -> PyResult<AsyncBatchPostIterator> {
+        if payloads.is_empty() {
+            return Err(PyValueError::new_err("Payloads list cannot be empty"));
+        }
+
+        let payloads = collect_batch_payloads(py, payloads)?;
+        let client = self.core_client.clone();
+        let preference = rust_preference_from_py(preference);
+        let method =
+            baseten_performance_client_core::HttpMethod::from_optional_str(method.as_deref())
+                .map_err(PyValueError::new_err)?;
+        let batch = stream::once(async move {
+            validate_raw_batch_payloads(&payloads).map_err(ClientError::InvalidParameter)?;
+            client.process_batch_post_as_completed(
+                url_path,
+                payloads,
+                &preference,
+                method,
+                raw_bytes,
+            )
+        })
+        .try_flatten();
+        let (abort, registration) = AbortHandle::new_pair();
+        Ok(AsyncBatchPostIterator {
+            stream: Arc::new(Mutex::new(Some(
+                Abortable::new(batch, registration).boxed(),
+            ))),
+            abort,
+        })
+    }
 }
 
 #[pymodule]
@@ -1577,6 +1694,8 @@ fn baseten_performance_client(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<
     m.add_class::<ClassificationResult>()?;
     m.add_class::<ClassificationResponse>()?;
     m.add_class::<BatchPostResponse>()?;
+    m.add_class::<BatchPostItem>()?;
+    m.add_class::<AsyncBatchPostIterator>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
