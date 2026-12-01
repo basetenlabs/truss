@@ -448,3 +448,34 @@ class TestShouldNotifyBasetenCliBanner:
         wrapper = user_config._StateWrapper(state)
 
         assert wrapper.should_notify_baseten_cli_banner() is False
+
+
+class TestYankedReleases:
+    @pytest.mark.parametrize(
+        ("files", "expected_yanked"),
+        [
+            ([{"yanked": True}, {"yanked": False}], False),
+            ([{"yanked": True}, {"yanked": True}], True),
+            ([{"yanked": False}], False),
+            ([], False),
+        ],
+    )
+    def test_yanked_version_requires_all_files_yanked(
+        self, monkeypatch, tmp_path, files, expected_yanked
+    ):
+        state_path = tmp_path / "state.json"
+        monkeypatch.setattr(
+            user_config._StateWrapper, "_path", staticmethod(lambda: state_path)
+        )
+        mock_response = mock.Mock()
+        mock_response.json.return_value = {
+            "info": {"version": "1.0.1"},
+            "releases": {"1.0.1": files},
+        }
+        monkeypatch.setattr(
+            user_config.requests, "get", lambda *args, **kwargs: mock_response
+        )
+
+        wrapper = user_config._StateWrapper(user_config.State())
+        info = wrapper.should_upgrade("1.0.1")
+        assert info.upgrade_recommended is expected_yanked
