@@ -395,10 +395,7 @@ def test_refused_token_is_passed_to_the_next_call_not_retried():
         "Bearer stale",
         "Bearer fresh",
     ]
-    assert [options.refused_token for options in credentials.options] == [
-        None,
-        "stale",
-    ]
+    assert [options.refused_token for options in credentials.options] == [None, "stale"]
 
 
 def test_credentials_work_with_async_methods():
