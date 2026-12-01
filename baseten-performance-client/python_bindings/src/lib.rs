@@ -576,6 +576,37 @@ pub struct RequestProcessingPreference {
 }
 
 impl RequestProcessingPreference {
+    fn from_rust_preference(preference: RustRequestProcessingPreference) -> Self {
+        let complete = preference.with_defaults();
+        Self {
+            max_concurrent_requests: complete
+                .max_concurrent_requests
+                .unwrap_or(DEFAULT_CONCURRENCY),
+            batch_size: complete.batch_size.unwrap_or(DEFAULT_BATCH_SIZE),
+            max_chars_per_request: complete.max_chars_per_request,
+            pin_initial_endpoint_once: complete.pin_initial_endpoint_once.unwrap_or(false),
+            timeout_s: complete.timeout_s.unwrap_or(DEFAULT_REQUEST_TIMEOUT_S),
+            hedge_delay: complete.hedge_delay,
+            total_timeout_s: complete.total_timeout_s,
+            hedge_budget_pct: complete.hedge_budget_pct.unwrap_or(HEDGE_BUDGET_PERCENTAGE),
+            retry_budget_pct: complete.retry_budget_pct.unwrap_or(RETRY_BUDGET_PERCENTAGE),
+            max_retries: complete.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
+            initial_backoff_ms: complete.initial_backoff_ms.unwrap_or(INITIAL_BACKOFF_MS),
+            cancel_token: complete
+                .cancel_token
+                .map(|inner| CancellationToken { inner }),
+            primary_api_key_override: complete.primary_api_key_override,
+            extra_headers: complete.extra_headers,
+            non_retryable_status_codes: complete.non_retryable_status_codes.unwrap_or_default(),
+            trace_context: complete.trace_context.map(|context| TraceContext {
+                traceparent: context.traceparent,
+                tracestate: context.tracestate,
+            }),
+            send_batch_key: complete.send_batch_key.unwrap_or(false),
+            compression: complete.compression.map(|codec| codec.as_str().to_string()),
+        }
+    }
+
     fn to_rust_preference(&self) -> RustRequestProcessingPreference {
         let non_retryable_status_codes = if self.non_retryable_status_codes.is_empty() {
             None
@@ -693,40 +724,15 @@ impl RequestProcessingPreference {
             compression: compression_enum,
         };
 
-        // Apply defaults using the same method as Rust core
-        let complete = rust_pref.with_defaults();
-
-        Ok(RequestProcessingPreference {
-            max_concurrent_requests: complete
-                .max_concurrent_requests
-                .unwrap_or(DEFAULT_CONCURRENCY),
-            batch_size: complete.batch_size.unwrap_or(DEFAULT_BATCH_SIZE),
-            max_chars_per_request: complete.max_chars_per_request,
-            pin_initial_endpoint_once: complete.pin_initial_endpoint_once.unwrap_or(false),
-            timeout_s: complete.timeout_s.unwrap_or(DEFAULT_REQUEST_TIMEOUT_S),
-            hedge_delay: complete.hedge_delay,
-            total_timeout_s: complete.total_timeout_s,
-            hedge_budget_pct: complete.hedge_budget_pct.unwrap_or(HEDGE_BUDGET_PERCENTAGE),
-            retry_budget_pct: complete.retry_budget_pct.unwrap_or(RETRY_BUDGET_PERCENTAGE),
-            max_retries: complete.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
-            initial_backoff_ms: complete.initial_backoff_ms.unwrap_or(INITIAL_BACKOFF_MS),
-            cancel_token,
-            primary_api_key_override: complete.primary_api_key_override,
-            extra_headers: complete.extra_headers,
-            non_retryable_status_codes: complete.non_retryable_status_codes.unwrap_or_default(),
-            trace_context,
-            send_batch_key: complete.send_batch_key.unwrap_or(false),
-            compression: compression_enum.map(|c| c.as_str().to_string()),
-        })
+        Ok(Self::from_rust_preference(rust_pref))
     }
 
     /// Create a new preference with default values (class method)
     #[classmethod]
     fn default(_cls: &Bound<'_, PyType>) -> PyResult<Self> {
-        Self::new(
-            None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            None, None, None, None,
-        )
+        Ok(Self::from_rust_preference(
+            RustRequestProcessingPreference::default(),
+        ))
     }
 
     /// Compression applied to outgoing request bodies (None or "zstd").
@@ -1486,9 +1492,8 @@ mod tests {
 
     #[test]
     fn request_processing_preference_to_rust_uses_mutated_public_fields() {
-        let mut preference = RequestProcessingPreference::new(
-            None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            None, None, None,
+        let mut preference = RequestProcessingPreference::from_rust_preference(
+            RustRequestProcessingPreference::default(),
         );
 
         preference.max_concurrent_requests = 64;
