@@ -842,17 +842,6 @@
           "title": "Enabled",
           "type": "boolean"
         },
-        "mode": {
-          "default": "none",
-          "enum": [
-            "none",
-            "custom",
-            "vllm",
-            "sglang"
-          ],
-          "title": "Mode",
-          "type": "string"
-        },
         "disable_restore": {
           "default": false,
           "title": "Disable Restore",

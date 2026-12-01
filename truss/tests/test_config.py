@@ -1549,11 +1549,7 @@ def test_websocket_options_ping_values(tmp_path):
 @pytest.mark.parametrize("verbose", [False, True])
 @pytest.mark.parametrize(
     "settings",
-    [None, {}, {"enabled": False}]
-    + [
-        {"enabled": True, "mode": mode, "disable_restore": True}
-        for mode in ["none", "custom", "vllm", "sglang"]
-    ],
+    [None, {}, {"enabled": False}, {"enabled": True, "disable_restore": True}],
 )
 def test_gpu_snapshot_round_trip(settings, verbose):
     runtime = {} if settings is None else {"gpu_snapshot": settings}
@@ -1566,17 +1562,12 @@ def test_gpu_snapshot_round_trip(settings, verbose):
     assert (restored.runtime.gpu_snapshot is None) == (settings is None)
     if settings is not None:
         assert "gpu_snapshot" in serialized["runtime"]
+        assert "mode" not in serialized["runtime"]["gpu_snapshot"]
         assert restored.runtime.gpu_snapshot.enabled == settings.get("enabled", False)
 
 
 @pytest.mark.parametrize(
-    "settings",
-    [
-        {"enabled": "true"},
-        {"enabled": 1},
-        {"mode": "invalid"},
-        {"disable_restore": "false"},
-    ],
+    "settings", [{"enabled": "true"}, {"enabled": 1}, {"disable_restore": "false"}]
 )
 def test_gpu_snapshot_rejects_invalid_settings(settings):
     with pytest.raises(pydantic.ValidationError):

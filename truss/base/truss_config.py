@@ -1013,7 +1013,6 @@ class EgressRestrictions(custom_types.ConfigModel):
 
 class GpuSnapshot(custom_types.ConfigModel):
     enabled: pydantic.StrictBool = False
-    mode: Literal["none", "custom", "vllm", "sglang"] = "none"
     disable_restore: pydantic.StrictBool = False
 
 
