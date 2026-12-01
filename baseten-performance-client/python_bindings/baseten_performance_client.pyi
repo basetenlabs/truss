@@ -347,7 +347,6 @@ class RequestProcessingPreference:
     def request_body_format(self) -> builtins.str: ...
     @request_body_format.setter
     def request_body_format(self, value: typing.Optional[builtins.str]) -> None: ...
-
     @classmethod
     def default(cls) -> "RequestProcessingPreference":
         """
