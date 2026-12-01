@@ -393,6 +393,19 @@ class CancellationToken:
         """
         ...
 
+class BatchPostItem:
+    """One completed request. Duration is measured in seconds."""
+
+    index: builtins.int
+    data: typing.Any
+    response_headers: builtins.dict[builtins.str, builtins.str]
+    duration: builtins.float
+
+class AsyncBatchPostIterator:
+    def __aiter__(self) -> AsyncBatchPostIterator: ...
+    async def __anext__(self) -> BatchPostItem: ...
+    async def aclose(self) -> None: ...
+
 class BatchPostResponse:
     """
     Represents the response from a batch_post or async_batch_post operation.
@@ -898,6 +911,20 @@ class PerformanceClient:
         requests: builtins.list[builtins.dict[builtins.str, typing.Any]],
         preference: RequestProcessingPreference | None = None,
     ) -> BatchPostResponse: ...
+    def async_batch_post_as_completed(
+        self,
+        url_path: builtins.str,
+        payloads: builtins.list[typing.Any],
+        preference: typing.Optional[RequestProcessingPreference] = None,
+        method: typing.Optional[builtins.str] = None,
+        raw_bytes: builtins.bool = False,
+    ) -> AsyncBatchPostIterator:
+        """Yield one response per request in completion order.
+
+        Each result carries the input index. Await aclose() to stop outstanding
+        requests when leaving the iteration early.
+        """
+
     async def async_batch_post(
         self,
         url_path: builtins.str,

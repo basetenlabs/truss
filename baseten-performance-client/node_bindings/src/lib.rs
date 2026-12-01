@@ -1,20 +1,24 @@
 #![allow(clippy::too_many_arguments)]
 
 use baseten_performance_client_core::{
-  CancellationToken as CoreCancellationToken, ClientError, CoreClassificationResponse,
-  CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse, CoreRerankResponse, Endpoint as CoreEndpoint,
-  EndpointConfig as CoreEndpointConfig, EndpointPool as CoreEndpointPool, EndpointPoolConfig,
-  HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore, RequestCompression,
+  BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
+  CoreClassificationResponse, CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse,
+  CoreRerankResponse, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
+  EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
+  PerformanceClientCore, RequestCompression,
   RequestProcessingPreference as RustRequestProcessingPreference, DEFAULT_BATCH_SIZE,
   DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S, DEFAULT_TIMEOUT_IS_NO_VOTE,
   HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
 };
 
-use napi_derive::napi;
+use futures::stream::{self, AbortHandle, Abortable, StreamExt, TryStreamExt};
+use napi::{CallContext, Env, JsFunction, JsObject, JsSymbol};
+use napi_derive::{js_function, napi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 // Use constants from core crate - no more hardcoded values!
 
@@ -190,6 +194,73 @@ pub struct BatchPostResponse {
 }
 
 /// User-facing configuration for request processing with budget percentages.
+/// One completed request. Duration is measured in seconds.
+#[napi(object)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchPostItem {
+  pub index: u32,
+  pub data: JsonValue,
+  pub response_headers: HashMap<String, String>,
+  pub duration: f64,
+}
+
+struct BatchPostIterator {
+  stream: Arc<Mutex<Option<BatchPostStream>>>,
+  abort: AbortHandle,
+}
+
+impl Drop for BatchPostIterator {
+  fn drop(&mut self) {
+    self.abort.abort();
+  }
+}
+
+#[js_function(0)]
+fn batch_post_iterator_self(ctx: CallContext) -> napi::Result<JsObject> {
+  ctx.this()
+}
+
+#[js_function(0)]
+fn batch_post_iterator_next(ctx: CallContext) -> napi::Result<JsObject> {
+  let iterator = ctx.this::<JsObject>()?;
+  let stream = Arc::clone(&ctx.env.unwrap::<BatchPostIterator>(&iterator)?.stream);
+  ctx.env.spawn_future(async move {
+    let mut slot = stream.lock().await;
+    let Some(mut batch) = slot.take() else {
+      return Ok(serde_json::json!({ "done": true }));
+    };
+    let Some(item) = batch.next().await else {
+      return Ok(serde_json::json!({ "done": true }));
+    };
+    let item = item.map_err(convert_core_error_to_napi_error)?;
+    let data = serde_json::to_value(item.data)
+      .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
+    let response = BatchPostItem {
+      index: item.index as u32,
+      data,
+      response_headers: item.response_headers,
+      duration: item.duration.as_secs_f64(),
+    };
+    let value = serde_json::to_value(response)
+      .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
+    *slot = Some(batch);
+    Ok(serde_json::json!({ "done": false, "value": value }))
+  })
+}
+
+#[js_function(0)]
+fn batch_post_iterator_return(ctx: CallContext) -> napi::Result<JsObject> {
+  let iterator = ctx.this::<JsObject>()?;
+  let iterator = ctx.env.unwrap::<BatchPostIterator>(&iterator)?;
+  iterator.abort.abort();
+  let stream = Arc::clone(&iterator.stream);
+  ctx.env.spawn_future(async move {
+    stream.lock().await.take();
+    Ok(serde_json::json!({ "done": true }))
+  })
+}
+
 /// CancellationToken for cancelling async operations
 #[napi]
 pub struct CancellationToken {
@@ -698,6 +769,57 @@ impl PerformanceClient {
         None,
       )
       .await
+  }
+
+  /// Yield one response at a time in completion order.
+  #[napi(ts_return_type = "AsyncIterableIterator<BatchPostItem>")]
+  pub fn batch_post_as_completed(
+    &self,
+    env: Env,
+    url_path: String,
+    payloads: Vec<JsonValue>,
+    preference: Option<&RequestProcessingPreference>,
+    method: Option<String>,
+  ) -> napi::Result<JsObject> {
+    if payloads.is_empty() {
+      return Err(create_napi_error("Payloads list cannot be empty"));
+    }
+    let client = self.core_client.clone();
+    let preference = preference.map(|p| p.complete.clone()).unwrap_or_default();
+    let method = baseten_performance_client_core::HttpMethod::from_optional_str(method.as_deref())
+      .map_err(|e| create_napi_error(&e))?;
+    let batch = stream::once(async move {
+      client.process_batch_post_as_completed(url_path, payloads, &preference, method, false)
+    })
+    .try_flatten();
+    let (abort, registration) = AbortHandle::new_pair();
+    let state = BatchPostIterator {
+      stream: Arc::new(Mutex::new(Some(
+        Abortable::new(batch, registration).boxed(),
+      ))),
+      abort,
+    };
+
+    let mut iterator = env.create_object()?;
+    let symbol = env
+      .get_global()?
+      .get_named_property::<JsFunction>("Symbol")?
+      .coerce_to_object()?;
+    let async_iterator = symbol.get_named_property::<JsSymbol>("asyncIterator")?;
+    iterator.set_property(
+      async_iterator,
+      env.create_function("asyncIterator", batch_post_iterator_self)?,
+    )?;
+    iterator.set_named_property(
+      "next",
+      env.create_function("next", batch_post_iterator_next)?,
+    )?;
+    iterator.set_named_property(
+      "return",
+      env.create_function("return", batch_post_iterator_return)?,
+    )?;
+    env.wrap(&mut iterator, state)?;
+    Ok(iterator)
   }
 
   // TODO: This JSON-compatible return type cannot preserve MessagePack binary, invalid UTF-8

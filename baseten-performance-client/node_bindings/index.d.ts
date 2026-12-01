@@ -36,10 +36,20 @@ export declare class PerformanceClient {
   classify(inputs: Array<string>, model?: string | undefined | null, rawScores?: boolean | undefined | null, truncate?: boolean | undefined | null, truncationDirection?: string | undefined | null, preference?: RequestProcessingPreference | undefined | null): Promise<any>
   /** POST independent state/questions requests to /v1/systemone; ordered responses are in data. */
   batchSystemOne(requests: Array<Record<string, JsonValue>>, preference?: RequestProcessingPreference | undefined | null): Promise<any>
+  /** Yield one response at a time in completion order. */
+  batchPostAsCompleted(urlPath: string, payloads: Array<JsonValue>, preference?: RequestProcessingPreference | undefined | null, method?: string | undefined | null): AsyncIterableIterator<BatchPostItem>
   batchPost(urlPath: string, payloads: Array<JsonValue>, preference?: RequestProcessingPreference | undefined | null, method?: string | undefined | null): Promise<any>
 }
 
 /** Explicit caller-owned W3C context. */
+/** A completed request and its original input index. Duration is measured in seconds. */
+export interface BatchPostItem {
+  index: number
+  data: JsonValue
+  responseHeaders: Record<string, string>
+  duration: number
+}
+
 export interface TraceContext {
   traceparent: string
   tracestate?: string

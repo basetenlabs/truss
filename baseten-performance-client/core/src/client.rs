@@ -8,14 +8,28 @@ use crate::http_client::*;
 use crate::split_policy::*;
 use crate::utils::process_joinset_outcome;
 
+use futures::{stream, Stream, StreamExt};
 use opentelemetry::trace::{Span as _, Status};
 use reqwest::Client;
 use std::ops::Deref;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tracing;
+
+/// A single completed batch POST and its position in the original input.
+#[derive(Debug)]
+pub struct BatchPostItem {
+    pub index: usize,
+    pub data: rmpv::Value,
+    pub response_headers: HeaderMap,
+    pub duration: Duration,
+}
+
+/// Batch POST responses in completion order. Dropping the stream aborts pending requests.
+pub type BatchPostStream = Pin<Box<dyn Stream<Item = Result<BatchPostItem, ClientError>> + Send>>;
 
 /// HTTP client wrapper that supports both HTTP/1.1 and HTTP/2
 ///
@@ -812,7 +826,63 @@ impl PerformanceClientCore {
     where
         T: Into<crate::http_client::BatchPayload> + Send + 'static,
     {
-        let start_time = std::time::Instant::now();
+        let start_time = Instant::now();
+        let mut results = Vec::with_capacity(payloads_json.len());
+        let mut completed = self.start_batch_post(
+            url_path,
+            payloads_json,
+            preference,
+            method,
+            raw_response,
+            start_time,
+        )?;
+        while let Some(item) = completed.next().await {
+            results.push(item?);
+        }
+        results.sort_by_key(|item| item.index);
+        let results = results
+            .into_iter()
+            .map(|item| (item.data, item.response_headers, item.duration))
+            .collect();
+        Ok((results, start_time.elapsed()))
+    }
+
+    /// Start a batch POST on the current Tokio runtime and yield each response as it completes.
+    /// The first error ends the stream and aborts pending requests. Dropping the stream
+    /// aborts this batch without cancelling a token shared with other batches.
+    pub fn process_batch_post_as_completed<T>(
+        &self,
+        url_path: String,
+        payloads_json: Vec<T>,
+        preference: &RequestProcessingPreference,
+        method: HttpMethod,
+        raw_response: bool,
+    ) -> Result<BatchPostStream, ClientError>
+    where
+        T: Into<BatchPayload> + Send + 'static,
+    {
+        self.start_batch_post(
+            url_path,
+            payloads_json,
+            preference,
+            method,
+            raw_response,
+            Instant::now(),
+        )
+    }
+
+    fn start_batch_post<T>(
+        &self,
+        url_path: String,
+        payloads_json: Vec<T>,
+        preference: &RequestProcessingPreference,
+        method: HttpMethod,
+        raw_response: bool,
+        start_time: Instant,
+    ) -> Result<BatchPostStream, ClientError>
+    where
+        T: Into<BatchPayload> + Send + 'static,
+    {
         let total_payloads = payloads_json.len();
 
         // Create and validate config from preference
@@ -824,18 +894,15 @@ impl PerformanceClientCore {
             )?
             .with_endpoint_router(Arc::clone(&self.endpoint_router));
         let mut config = self.maybe_pin_initial_endpoint(config);
-        let mut span = start_call_span(&mut config, "perfclient.batch_post")?;
+        let span = start_call_span(&mut config, "perfclient.batch_post")?;
 
         let total_timeout = config.total_timeout_duration();
         let request_timeout_duration = config.timeout_duration();
+        let request_suffix = normalize_request_suffix(&url_path);
         let semaphore = Arc::new(Semaphore::new(config.max_concurrent_requests));
 
         // Dropping the guard aborts this batch's remaining tasks.
-        let mut join_set: JoinSetGuard<
-            Result<(usize, rmpv::Value, HeaderMap, Duration), ClientError>,
-        > = JoinSetGuard::with_cancel_token(config.cancel_token.clone());
-        let mut indexed_results: Vec<(usize, rmpv::Value, HeaderMap, Duration)> =
-            Vec::with_capacity(total_payloads);
+        let mut join_set = JoinSetGuard::with_cancel_token(config.cancel_token.clone());
 
         for (index, payload_item_json) in payloads_json.into_iter().enumerate() {
             // Clone config for this iteration
@@ -843,102 +910,81 @@ impl PerformanceClientCore {
             let client_wrapper = self.client_wrapper.clone();
             // Per-call key: the preference override if set, otherwise the client key.
             let api_key = config_clone.api_key_primary.clone();
-            let request_suffix = normalize_request_suffix(&url_path);
+            let request_suffix = request_suffix.clone();
             let semaphore: Arc<Semaphore> = Arc::clone(&semaphore);
-            let individual_request_timeout = request_timeout_duration;
 
             // Generate individual request ID for this batch
             let request_customer_id = config.create_request_customer_id(index);
 
             join_set.spawn(async move {
-                let _permit = semaphore
-                    .acquire_owned()
-                    .await
-                    .map_err(|e| ClientError::Network(format!("Semaphore closed: {}", e)))?;
-                let client = client_wrapper.get_client();
-                let request_time_start = std::time::Instant::now();
+                let request = async {
+                    let _permit = semaphore
+                        .acquire_owned()
+                        .await
+                        .map_err(|e| ClientError::Network(format!("Semaphore closed: {}", e)))?;
+                    let client = client_wrapper.get_client();
+                    let request_time_start = std::time::Instant::now();
 
-                let result_tuple = send_http_request_with_headers(
-                    &client,
-                    request_suffix,
-                    payload_item_json.into(),
-                    api_key,
-                    individual_request_timeout,
-                    &config_clone,
-                    request_customer_id,
-                    method,
-                    raw_response,
-                )
-                .await;
-
-                let request_time_elapsed = request_time_start.elapsed();
-
-                result_tuple.map(|(response_json_value, headers_map)| {
-                    (
-                        index,
-                        response_json_value,
-                        headers_map,
-                        request_time_elapsed,
+                    let result_tuple = send_http_request_with_headers(
+                        &client,
+                        request_suffix,
+                        payload_item_json.into(),
+                        api_key,
+                        request_timeout_duration,
+                        &config_clone,
+                        request_customer_id,
+                        method,
+                        raw_response,
                     )
-                })
+                    .await;
+
+                    let request_time_elapsed = request_time_start.elapsed();
+
+                    result_tuple.map(|(data, response_headers)| BatchPostItem {
+                        index,
+                        data,
+                        response_headers,
+                        duration: request_time_elapsed,
+                    })
+                };
+                let Some(duration) = total_timeout else {
+                    return request.await;
+                };
+                let timeout_error = || {
+                    ClientError::LocalTimeout(
+                        format!(
+                            "Total operation timed out after {:.2}s",
+                            duration.as_secs_f64()
+                        ),
+                        Some(config_clone.customer_request_id.to_string()),
+                    )
+                };
+                // Enforce the batch deadline even while the stream is between polls.
+                let remaining = duration.saturating_sub(start_time.elapsed());
+                if remaining.is_zero() {
+                    return Err(timeout_error());
+                }
+                tokio::time::timeout(remaining, request)
+                    .await
+                    .map_err(|_| timeout_error())?
             });
         }
 
-        // Process results as they complete, racing against total timeout if specified
-        loop {
-            let task_result = if let Some(timeout_duration) = total_timeout {
-                let remaining = timeout_duration.saturating_sub(start_time.elapsed());
-                if remaining.is_zero() {
-                    return Err(ClientError::LocalTimeout(
-                        format!(
-                            "Total operation timed out after {:.2}s",
-                            timeout_duration.as_secs_f64()
-                        ),
-                        None,
-                    ));
-                }
-                match tokio::time::timeout(remaining, join_set.join_next()).await {
-                    Ok(Some(result)) => result,
-                    Ok(None) => break,
-                    Err(_) => {
-                        return Err(ClientError::LocalTimeout(
-                            format!(
-                                "Total operation timed out after {:.2}s",
-                                timeout_duration.as_secs_f64()
-                            ),
-                            Some(config.customer_request_id.to_string()),
-                        ));
+        Ok(
+            stream::unfold(Some((join_set, span, total_payloads)), |state| async move {
+                let (mut requests, mut span, remaining) = state?;
+                match process_joinset_outcome(requests.join_next().await?) {
+                    Err(error) => Some((Err(error), None)),
+                    Ok(item) if remaining == 1 => {
+                        if let Some(span) = &mut span {
+                            span.set_status(Status::Ok);
+                        }
+                        Some((Ok(item), None))
                     }
+                    Ok(item) => Some((Ok(item), Some((requests, span, remaining - 1)))),
                 }
-            } else {
-                match join_set.join_next().await {
-                    Some(result) => result,
-                    None => break,
-                }
-            };
-
-            match process_joinset_outcome(task_result) {
-                Ok(indexed_data) => {
-                    indexed_results.push(indexed_data);
-                }
-                Err(e) => {
-                    // JoinSetGuard::drop will abort remaining tasks automatically
-                    return Err(e);
-                }
-            }
-        }
-
-        indexed_results.sort_by_key(|&(original_index, _, _, _)| original_index);
-
-        let final_results: Vec<(rmpv::Value, HeaderMap, Duration)> = indexed_results
-            .into_iter()
-            .map(|(_, val, headers, dur)| (val, headers, dur))
-            .collect();
-
-        let total_time = start_time.elapsed();
-        if let Some(span) = &mut span {
-            span.set_status(Status::Ok);
-        }
-        Ok((final_results, total_time))
+            })
+            .boxed(),
+        )
     }
 }
