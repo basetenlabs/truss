@@ -6,10 +6,11 @@ use baseten_performance_client_core::{
     CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse, CoreRerankResult,
     Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
     EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
-    PerformanceClientCore, RequestProcessingPreference as RustRequestProcessingPreference,
-    TokenProvider, DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES,
-    DEFAULT_REQUEST_TIMEOUT_S, DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE,
-    INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
+    PerformanceClientCore, RequestCompression,
+    RequestProcessingPreference as RustRequestProcessingPreference, TokenProvider,
+    DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
+    DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS,
+    RETRY_BUDGET_PERCENTAGE,
 };
 
 use async_trait::async_trait;
@@ -620,9 +621,41 @@ pub struct RequestProcessingPreference {
     pub trace_context: Option<TraceContext>,
     #[pyo3(get, set)]
     pub send_batch_key: bool,
+    pub compression: Option<String>,
 }
 
 impl RequestProcessingPreference {
+    fn from_rust_preference(preference: RustRequestProcessingPreference) -> Self {
+        let complete = preference.with_defaults();
+        Self {
+            max_concurrent_requests: complete
+                .max_concurrent_requests
+                .unwrap_or(DEFAULT_CONCURRENCY),
+            batch_size: complete.batch_size.unwrap_or(DEFAULT_BATCH_SIZE),
+            max_chars_per_request: complete.max_chars_per_request,
+            pin_initial_endpoint_once: complete.pin_initial_endpoint_once.unwrap_or(false),
+            timeout_s: complete.timeout_s.unwrap_or(DEFAULT_REQUEST_TIMEOUT_S),
+            hedge_delay: complete.hedge_delay,
+            total_timeout_s: complete.total_timeout_s,
+            hedge_budget_pct: complete.hedge_budget_pct.unwrap_or(HEDGE_BUDGET_PERCENTAGE),
+            retry_budget_pct: complete.retry_budget_pct.unwrap_or(RETRY_BUDGET_PERCENTAGE),
+            max_retries: complete.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
+            initial_backoff_ms: complete.initial_backoff_ms.unwrap_or(INITIAL_BACKOFF_MS),
+            cancel_token: complete
+                .cancel_token
+                .map(|inner| CancellationToken { inner }),
+            primary_api_key_override: complete.primary_api_key_override,
+            extra_headers: complete.extra_headers,
+            non_retryable_status_codes: complete.non_retryable_status_codes.unwrap_or_default(),
+            trace_context: complete.trace_context.map(|context| TraceContext {
+                traceparent: context.traceparent,
+                tracestate: context.tracestate,
+            }),
+            send_batch_key: complete.send_batch_key.unwrap_or(false),
+            compression: complete.compression.map(|codec| codec.as_str().to_string()),
+        }
+    }
+
     fn to_rust_preference(&self) -> RustRequestProcessingPreference {
         let non_retryable_status_codes = if self.non_retryable_status_codes.is_empty() {
             None
@@ -648,6 +681,10 @@ impl RequestProcessingPreference {
             non_retryable_status_codes,
             trace_context: self.trace_context.as_ref().map(Into::into),
             send_batch_key: Some(self.send_batch_key),
+            compression: self
+                .compression
+                .as_deref()
+                .and_then(RequestCompression::parse),
         }
     }
 }
@@ -658,6 +695,17 @@ fn rust_preference_from_py(
     preference
         .map(RequestProcessingPreference::to_rust_preference)
         .unwrap_or_default()
+}
+
+fn parse_compression(value: Option<String>) -> PyResult<Option<RequestCompression>> {
+    match value {
+        None => Ok(None),
+        Some(name) => RequestCompression::parse(&name).map(Some).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "unsupported compression '{name}'; supported values: 'zstd', 'br'"
+            ))
+        }),
+    }
 }
 
 #[pymethods]
@@ -680,7 +728,8 @@ impl RequestProcessingPreference {
         extra_headers = None,
         non_retryable_status_codes = None,
         trace_context = None,
-        send_batch_key = None
+        send_batch_key = None,
+        compression = None
     ))]
     fn new(
         max_concurrent_requests: Option<usize>,
@@ -700,7 +749,9 @@ impl RequestProcessingPreference {
         non_retryable_status_codes: Option<HashSet<u16>>,
         trace_context: Option<TraceContext>,
         send_batch_key: Option<bool>,
-    ) -> Self {
+        compression: Option<String>,
+    ) -> PyResult<Self> {
+        let compression_enum = parse_compression(compression)?;
         let rust_pref = RustRequestProcessingPreference {
             max_concurrent_requests,
             batch_size,
@@ -719,47 +770,36 @@ impl RequestProcessingPreference {
             non_retryable_status_codes,
             trace_context: trace_context.as_ref().map(Into::into),
             send_batch_key,
+            compression: compression_enum,
         };
 
-        // Apply defaults using the same method as Rust core
-        let complete = rust_pref.with_defaults();
-
-        RequestProcessingPreference {
-            max_concurrent_requests: complete
-                .max_concurrent_requests
-                .unwrap_or(DEFAULT_CONCURRENCY),
-            batch_size: complete.batch_size.unwrap_or(DEFAULT_BATCH_SIZE),
-            max_chars_per_request: complete.max_chars_per_request,
-            pin_initial_endpoint_once: complete.pin_initial_endpoint_once.unwrap_or(false),
-            timeout_s: complete.timeout_s.unwrap_or(DEFAULT_REQUEST_TIMEOUT_S),
-            hedge_delay: complete.hedge_delay,
-            total_timeout_s: complete.total_timeout_s,
-            hedge_budget_pct: complete.hedge_budget_pct.unwrap_or(HEDGE_BUDGET_PERCENTAGE),
-            retry_budget_pct: complete.retry_budget_pct.unwrap_or(RETRY_BUDGET_PERCENTAGE),
-            max_retries: complete.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
-            initial_backoff_ms: complete.initial_backoff_ms.unwrap_or(INITIAL_BACKOFF_MS),
-            cancel_token,
-            primary_api_key_override: complete.primary_api_key_override,
-            extra_headers: complete.extra_headers,
-            non_retryable_status_codes: complete.non_retryable_status_codes.unwrap_or_default(),
-            trace_context,
-            send_batch_key: complete.send_batch_key.unwrap_or(false),
-        }
+        Ok(Self::from_rust_preference(rust_pref))
     }
 
     /// Create a new preference with default values (class method)
     #[classmethod]
     fn default(_cls: &Bound<'_, PyType>) -> PyResult<Self> {
-        Ok(Self::new(
-            None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            None, None, None,
+        Ok(Self::from_rust_preference(
+            RustRequestProcessingPreference::default(),
         ))
+    }
+
+    /// Compression applied to outgoing request bodies (None, "zstd", or "br"/"brotli").
+    #[getter]
+    fn compression(&self) -> Option<String> {
+        self.compression.clone()
+    }
+
+    #[setter]
+    fn set_compression(&mut self, value: Option<String>) -> PyResult<()> {
+        self.compression = parse_compression(value)?.map(|c| c.as_str().to_string());
+        Ok(())
     }
 
     /// Return a string representation
     fn __repr__(&self) -> PyResult<String> {
         Ok(format!(
-            "RequestProcessingPreference(max_concurrent_requests={}, batch_size={}, pin_initial_endpoint_once={}, timeout_s={:.3}, hedge_delay={:?}, total_timeout_s={:?}, hedge_budget_pct={:.3}, retry_budget_pct={:.3}, max_retries={}, initial_backoff_ms={}, non_retryable_status_codes={:?}, send_batch_key={})",
+            "RequestProcessingPreference(max_concurrent_requests={}, batch_size={}, pin_initial_endpoint_once={}, timeout_s={:.3}, hedge_delay={:?}, total_timeout_s={:?}, hedge_budget_pct={:.3}, retry_budget_pct={:.3}, max_retries={}, initial_backoff_ms={}, non_retryable_status_codes={:?}, send_batch_key={}, compression={:?})",
             self.max_concurrent_requests,
             self.batch_size,
             self.pin_initial_endpoint_once,
@@ -771,7 +811,8 @@ impl RequestProcessingPreference {
             self.max_retries,
             self.initial_backoff_ms,
             self.non_retryable_status_codes,
-            self.send_batch_key
+            self.send_batch_key,
+            self.compression
         ))
     }
 
@@ -1055,17 +1096,7 @@ impl PerformanceClient {
         // Use provided preference or create default
         let rust_preference = rust_preference_from_py(preference);
 
-        // Extract cancellation token if present
-        let cancel_token = preference.and_then(|p| p.cancel_token.clone());
-
         let future = async move {
-            // Check for cancellation before starting the request
-            if let Some(ref token) = cancel_token {
-                if token.is_cancelled() {
-                    return Err(PyValueError::new_err("Operation cancelled by token"));
-                }
-            }
-
             let (core_response, batch_durations, headers, core_total_time) = core_client
                 .process_embeddings_requests(
                     input,
@@ -1543,9 +1574,8 @@ mod tests {
 
     #[test]
     fn request_processing_preference_to_rust_uses_mutated_public_fields() {
-        let mut preference = RequestProcessingPreference::new(
-            None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            None, None, None,
+        let mut preference = RequestProcessingPreference::from_rust_preference(
+            RustRequestProcessingPreference::default(),
         );
 
         preference.max_concurrent_requests = 64;

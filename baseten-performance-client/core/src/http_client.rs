@@ -2,17 +2,21 @@ use crate::cancellation::JoinSetGuard;
 use crate::constants::*;
 use crate::customer_request_id::CustomerRequestId;
 use crate::errors::{convert_reqwest_error_with_customer_id, ClientError};
-use crate::split_policy::RequestProcessingConfig;
+use crate::split_policy::{RequestCompression, RequestProcessingConfig};
 use crate::utils::try_consume_budget;
 
+use bytes::Bytes;
+use once_cell::sync::Lazy;
 use rand::Rng;
 use reqwest::{
-    header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE},
+    header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE},
     Client,
 };
 use std::collections::HashSet;
+use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
 use tracing;
 
 fn add_timeout_headers(
@@ -44,13 +48,20 @@ where
     R: serde::de::DeserializeOwned,
 {
     let customer_request_id_header = customer_request_id.to_string();
+    let compression = config.compression;
+    let body = encode_bytes(serialize_request_body(&payload)?, compression).await?;
     let response = send_request_with_retry(&request_suffix, config, |attempt_url, token| {
         let mut request_builder = client
             .post(attempt_url)
             .bearer_auth(token)
-            .json(&payload)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.clone())
             .timeout(request_timeout)
             .header(CUSTOMER_HEADER_NAME, &customer_request_id_header);
+
+        if let Some(compression) = compression {
+            request_builder = request_builder.header(CONTENT_ENCODING, compression.as_str());
+        }
 
         request_builder = add_timeout_headers(request_builder, request_timeout);
         request_builder =
@@ -96,6 +107,79 @@ impl From<serde_json::Value> for BatchPayload {
     }
 }
 
+/// zstd compression level used for outgoing request bodies.
+const ZSTD_REQUEST_COMPRESSION_LEVEL: i32 = 3;
+/// Brotli quality and window used for outgoing request bodies.
+const BROTLI_REQUEST_COMPRESSION_QUALITY: u32 = 5;
+const BROTLI_REQUEST_LGWIN: u32 = 22;
+const REQUEST_COMPRESSION_BLOCKING_THRESHOLD: usize = 128 * 1024;
+static REQUEST_COMPRESSION_SLOTS: Lazy<Semaphore> = Lazy::new(|| {
+    let slots = std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(2));
+    Semaphore::new(slots)
+});
+
+fn serialize_request_body<T: serde::Serialize>(payload: &T) -> Result<Bytes, ClientError> {
+    serde_json::to_vec(payload)
+        .map(Bytes::from)
+        .map_err(|error| {
+            ClientError::Serialization(format!("Failed to serialize request body: {error}"))
+        })
+}
+
+async fn encode_bytes(
+    bytes: Bytes,
+    compression: Option<RequestCompression>,
+) -> Result<Bytes, ClientError> {
+    let Some(compression) = compression else {
+        return Ok(bytes);
+    };
+    if bytes.len() <= REQUEST_COMPRESSION_BLOCKING_THRESHOLD {
+        return compress_bytes(&bytes, compression);
+    }
+
+    let permit = REQUEST_COMPRESSION_SLOTS
+        .acquire()
+        .await
+        .expect("request compression semaphore is never closed");
+    tokio::task::spawn_blocking(move || {
+        // Keep the permit until compression finishes, even if the request is cancelled.
+        let _permit = permit;
+        compress_bytes(&bytes, compression)
+    })
+    .await
+    .map_err(|error| {
+        ClientError::Serialization(format!("Request compression task failed: {error}"))
+    })?
+}
+
+fn compress_bytes(bytes: &[u8], compression: RequestCompression) -> Result<Bytes, ClientError> {
+    match compression {
+        RequestCompression::Zstd => zstd::stream::encode_all(bytes, ZSTD_REQUEST_COMPRESSION_LEVEL)
+            .map(Bytes::from)
+            .map_err(|error| {
+                ClientError::Serialization(format!("Failed to zstd-compress request body: {error}"))
+            }),
+        RequestCompression::Brotli => {
+            let mut output = Vec::new();
+            {
+                let mut writer = brotli::CompressorWriter::new(
+                    &mut output,
+                    4096,
+                    BROTLI_REQUEST_COMPRESSION_QUALITY,
+                    BROTLI_REQUEST_LGWIN,
+                );
+                writer.write_all(bytes).map_err(|e| {
+                    ClientError::Serialization(format!(
+                        "Failed to brotli-compress request body: {}",
+                        e
+                    ))
+                })?;
+            }
+            Ok(Bytes::from(output))
+        }
+    }
+}
+
 // Unified HTTP request helper with headers extraction
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_http_request_with_headers(
@@ -114,6 +198,16 @@ pub(crate) async fn send_http_request_with_headers(
     } else {
         ACCEPT_JSON_OR_MSGPACK
     };
+    let compression = config.compression;
+    let body = if method.has_body() {
+        let bytes = match payload {
+            BatchPayload::Raw(body) => body,
+            BatchPayload::Json(value) => serialize_request_body(&value)?,
+        };
+        Some(encode_bytes(bytes, compression).await?)
+    } else {
+        None
+    };
     let customer_request_id_header = customer_request_id.to_string();
     let response = send_request_with_retry(&request_suffix, config, |attempt_url, token| {
         let mut request_builder = client
@@ -126,13 +220,13 @@ pub(crate) async fn send_http_request_with_headers(
 
         request_builder = add_response_negotiation_headers(request_builder, config, accept);
 
-        if method.has_body() {
-            request_builder = match &payload {
-                BatchPayload::Json(value) => request_builder.json(value),
-                BatchPayload::Raw(body) => request_builder
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(body.clone()),
-            };
+        if let Some(ref body) = body {
+            request_builder = request_builder
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.clone());
+            if let Some(compression) = compression {
+                request_builder = request_builder.header(CONTENT_ENCODING, compression.as_str());
+            }
         }
 
         if let Some(ref headers) = config.extra_headers {
@@ -424,6 +518,8 @@ fn spawn_hedged_request_cleanup(
     tokio::spawn(async move {
         while let Some(result) = join_set.join_next().await {
             if let Ok(Ok(response)) = result {
+                // Always drain losing hedge bodies so the connection can be reused.
+                // Dropping a partially read body resets the stream/connection.
                 let _ = response.bytes().await;
             }
         }
@@ -538,11 +634,198 @@ fn is_retryable_status(status: u16, config: &RequestProcessingConfig) -> bool {
 mod tests {
     use super::*;
     use crate::auth::{Credential, TokenProvider};
-    use crate::split_policy::RequestProcessingPreference;
+    use crate::cancellation::CancellationToken;
+    use crate::http::HttpMethod;
+    use crate::{PerformanceClientCore, RequestCompression, RequestProcessingPreference};
     use async_trait::async_trait;
-    use axum::{http::StatusCode, routing::post, Router};
+    use axum::http::StatusCode;
+    use axum::{body::Body, extract::State, http::HeaderMap, routing::post, Router};
+    use bytes::Bytes;
+    use futures::{stream, StreamExt};
+    use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
+    use std::{convert::Infallible, sync::Arc, task::Poll};
+    use tokio::{net::TcpListener, sync::Notify, task::JoinHandle, time::timeout};
+
+    struct StalledHttp2Body {
+        url: String,
+        stalled: Arc<Notify>,
+        dropped: Arc<Notify>,
+        server: JoinHandle<()>,
+    }
+
+    impl Drop for StalledHttp2Body {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    async fn start_stalled_http2_body() -> StalledHttp2Body {
+        struct BodyGuard(Arc<Notify>);
+
+        impl Drop for BodyGuard {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+
+        let stalled = Arc::new(Notify::new());
+        let dropped = Arc::new(Notify::new());
+        let app = Router::new().route(
+            "/body",
+            post({
+                let stalled = stalled.clone();
+                let dropped = dropped.clone();
+                move || async move {
+                    let guard = BodyGuard(dropped);
+                    // Send more than the HTTP/2 flow-control window before stalling
+                    // so the client has to be consuming the response body.
+                    let prefix = stream::iter(
+                        (0..256)
+                            .map(|_| Ok::<_, Infallible>(Bytes::from_static(&[b' '; 16 * 1024]))),
+                    );
+                    let tail = stream::poll_fn(move |_| {
+                        let _guard = &guard;
+                        stalled.notify_one();
+                        Poll::Pending
+                    });
+                    Body::from_stream(prefix.chain(tail))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        StalledHttp2Body {
+            url: format!("http://{addr}"),
+            stalled,
+            dropped,
+            server,
+        }
+    }
+
+    #[tokio::test]
+    async fn token_cancels_batch_while_reading_http2_response_body() {
+        let body = start_stalled_http2_body().await;
+        let client = PerformanceClientCore::new(
+            body.url.clone(),
+            Some("test-key".to_string()),
+            2,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let token = CancellationToken::new(false);
+        let preference = RequestProcessingPreference::new().with_cancel_token(token.clone());
+        let batch = client.process_batch_post_requests_with(
+            "/body".to_string(),
+            vec![json!({})],
+            &preference,
+            HttpMethod::POST,
+            true,
+        );
+
+        let (result, ()) = timeout(Duration::from_secs(3), async {
+            tokio::join!(batch, async {
+                body.stalled.notified().await;
+                token.cancel();
+                body.dropped.notified().await;
+            })
+        })
+        .await
+        .expect("cancellation should reset the stalled response body");
+        assert!(matches!(result, Err(ClientError::Cancellation(_))));
+    }
+
+    async fn captured_request(
+        compression: RequestCompression,
+        payload: serde_json::Value,
+    ) -> (Option<String>, Vec<u8>) {
+        type Capture = Option<(Option<String>, Vec<u8>)>;
+
+        #[derive(Clone)]
+        struct Captured(Arc<tokio::sync::Mutex<Capture>>);
+
+        let captured = Captured(Arc::new(tokio::sync::Mutex::new(None)));
+        let app = Router::new()
+            .route(
+                "/v1/embeddings",
+                post(
+                    |State(state): State<Captured>, headers: HeaderMap, body: Bytes| async move {
+                        let encoding = headers
+                            .get("content-encoding")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        *state.0.lock().await = Some((encoding, body.to_vec()));
+                        axum::Json(json!({"ok": true}))
+                    },
+                ),
+            )
+            .with_state(captured.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = PerformanceClientCore::new(
+            format!("http://{addr}"),
+            Some("test-key".to_string()),
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let preference = RequestProcessingPreference::new().with_compression(compression);
+        client
+            .process_batch_post_requests(
+                "/v1/embeddings".to_string(),
+                vec![payload],
+                &preference,
+                HttpMethod::POST,
+            )
+            .await
+            .unwrap();
+
+        let captured = captured
+            .0
+            .lock()
+            .await
+            .clone()
+            .expect("request should be captured");
+        server.abort();
+        captured
+    }
+
+    #[tokio::test]
+    async fn compresses_request_body_with_zstd() {
+        let payload = json!({"a": 1});
+        let (encoding, body) = captured_request(RequestCompression::Zstd, payload.clone()).await;
+        assert_eq!(encoding.as_deref(), Some("zstd"));
+        let decoded = zstd::stream::decode_all(body.as_slice()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(),
+            payload
+        );
+    }
+
+    #[tokio::test]
+    async fn compresses_large_request_body_with_brotli() {
+        let payload = json!({"a": "x".repeat(REQUEST_COMPRESSION_BLOCKING_THRESHOLD)});
+        let (encoding, body) = captured_request(RequestCompression::Brotli, payload.clone()).await;
+        assert_eq!(encoding.as_deref(), Some("br"));
+        let mut decoded = Vec::new();
+        std::io::Read::read_to_end(
+            &mut brotli::Decompressor::new(body.as_slice(), 4096),
+            &mut decoded,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(),
+            payload
+        );
+    }
 
     /// Records whether the retry permits had been released when each token was handed out.
     struct RecordingTokenProvider {

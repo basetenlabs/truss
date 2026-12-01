@@ -10,6 +10,33 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Compression applied to outgoing request bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestCompression {
+    /// zstd compression, sent as `Content-Encoding: zstd`.
+    Zstd,
+    /// Brotli compression, sent as `Content-Encoding: br`.
+    Brotli,
+}
+
+impl RequestCompression {
+    /// Parse a user-provided compression name (case-insensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "zstd" => Some(Self::Zstd),
+            "br" | "brotli" => Some(Self::Brotli),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zstd => "zstd",
+            Self::Brotli => "br",
+        }
+    }
+}
+
 /// Explicit caller-owned W3C parent context.
 #[derive(Debug, Clone)]
 pub struct TraceContext {
@@ -39,6 +66,8 @@ pub struct RequestProcessingPreference {
     pub non_retryable_status_codes: Option<HashSet<u16>>,
     pub trace_context: Option<TraceContext>,
     pub send_batch_key: Option<bool>,
+    /// Compression applied to outgoing request bodies.
+    pub compression: Option<RequestCompression>,
 }
 
 impl RequestProcessingPreference {
@@ -69,6 +98,7 @@ impl RequestProcessingPreference {
             non_retryable_status_codes: self.non_retryable_status_codes.clone(),
             trace_context: self.trace_context.clone(),
             send_batch_key: self.send_batch_key.or(Some(false)),
+            compression: self.compression,
         }
     }
 }
@@ -163,6 +193,12 @@ impl RequestProcessingPreference {
         self
     }
 
+    /// Builder pattern: compress outgoing request bodies with the given codec.
+    pub fn with_compression(mut self, value: RequestCompression) -> Self {
+        self.compression = Some(value);
+        self
+    }
+
     /// Builder pattern: set extra headers
     pub fn with_extra_headers(
         mut self,
@@ -250,6 +286,9 @@ pub struct RequestProcessingConfig {
 
     /// Cancellation token for coordinated shutdown
     pub cancel_token: CancellationToken,
+
+    /// Compression applied to outgoing request bodies.
+    pub compression: Option<RequestCompression>,
 
     /// Primary API key to use for requests; empty when a token provider supplies the token
     pub api_key_primary: String,
@@ -550,6 +589,19 @@ impl RequestProcessingConfig {
             );
         }
 
+        if pref.compression.is_some()
+            && extra_headers.as_ref().is_some_and(|headers| {
+                headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("content-encoding"))
+            })
+        {
+            return Err(ClientError::InvalidParameter(
+                "compression cannot be combined with a Content-Encoding entry in extra_headers"
+                    .into(),
+            ));
+        }
+
         Ok(RequestProcessingConfig {
             customer_request_id,
             max_concurrent_requests,
@@ -567,6 +619,7 @@ impl RequestProcessingConfig {
             retry_budget_pct,
             hedge_budget_pct,
             cancel_token: pref.cancel_token.unwrap_or_default(),
+            compression: pref.compression,
             api_key_primary,
             credential,
             extra_headers,
@@ -1232,6 +1285,27 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, ClientError::InvalidParameter(msg) if msg.contains("send_batch_key")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_compression_conflicts_with_explicit_content_encoding() {
+        let pref = RequestProcessingPreference::new()
+            .with_compression(RequestCompression::Zstd)
+            .with_extra_headers(HashMap::from([(
+                "Content-Encoding".to_string(),
+                "gzip".to_string(),
+            )]));
+        let err = pref
+            .pair_with_request_validate_and_convert(
+                "https://example.com".to_string(),
+                1,
+                "test_api_key".to_string(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, ClientError::InvalidParameter(msg) if msg.contains("compression")),
             "got {err:?}"
         );
     }

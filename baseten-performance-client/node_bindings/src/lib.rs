@@ -4,7 +4,7 @@ use baseten_performance_client_core::{
   CancellationToken as CoreCancellationToken, ClientError, CoreClassificationResponse,
   CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse, CoreRerankResponse, Endpoint as CoreEndpoint,
   EndpointConfig as CoreEndpointConfig, EndpointPool as CoreEndpointPool, EndpointPoolConfig,
-  HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore,
+  HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore, RequestCompression,
   RequestProcessingPreference as RustRequestProcessingPreference, TokenProvider,
   DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
   DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
@@ -304,6 +304,17 @@ pub struct TraceContext {
   pub tracestate: Option<String>,
 }
 
+fn parse_compression(value: Option<String>) -> napi::Result<Option<RequestCompression>> {
+  match value {
+    None => Ok(None),
+    Some(name) => RequestCompression::parse(&name).map(Some).ok_or_else(|| {
+      napi::Error::from_reason(format!(
+        "unsupported compression '{name}'; supported values: 'zstd', 'br'"
+      ))
+    }),
+  }
+}
+
 /// Provides sensible defaults and getters for all properties.
 #[napi]
 pub struct RequestProcessingPreference {
@@ -332,7 +343,8 @@ impl RequestProcessingPreference {
     non_retryable_status_codes: Option<Vec<u16>>,
     trace_context: Option<TraceContext>,
     send_batch_key: Option<bool>,
-  ) -> Self {
+    compression: Option<String>,
+  ) -> napi::Result<Self> {
     let non_retryable_status_codes: Option<HashSet<u16>> =
       non_retryable_status_codes.map(|codes| codes.into_iter().collect());
     let inner = RustRequestProcessingPreference {
@@ -356,12 +368,13 @@ impl RequestProcessingPreference {
         tracestate: context.tracestate,
       }),
       send_batch_key,
+      compression: parse_compression(compression)?,
     };
 
     // Apply defaults using the same method as Rust core
     let complete = inner.with_defaults();
 
-    RequestProcessingPreference { complete }
+    Ok(RequestProcessingPreference { complete })
   }
 
   #[napi(setter)]
@@ -426,6 +439,17 @@ impl RequestProcessingPreference {
   #[napi(getter)]
   pub fn send_batch_key(&self) -> bool {
     self.complete.send_batch_key.unwrap_or(false)
+  }
+
+  #[napi(setter)]
+  pub fn set_compression(&mut self, value: Option<String>) -> napi::Result<()> {
+    self.complete.compression = parse_compression(value)?;
+    Ok(())
+  }
+
+  #[napi(getter)]
+  pub fn compression(&self) -> Option<String> {
+    self.complete.compression.map(|c| c.as_str().to_string())
   }
 
   #[napi(getter)]
