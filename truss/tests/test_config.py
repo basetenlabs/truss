@@ -1552,7 +1552,7 @@ def test_websocket_options_ping_values(tmp_path):
     [None, {}, {"enabled": False}]
     + [
         {"enabled": True, "mode": mode, "disable_restore": True}
-        for mode in ["none", "custom", "vllm", "sglang", "auto"]
+        for mode in ["none", "custom", "vllm", "sglang"]
     ],
 )
 def test_gpu_snapshot_round_trip(settings, verbose):

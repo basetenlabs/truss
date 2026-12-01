@@ -848,8 +848,7 @@
             "none",
             "custom",
             "vllm",
-            "sglang",
-            "auto"
+            "sglang"
           ],
           "title": "Mode",
           "type": "string"
