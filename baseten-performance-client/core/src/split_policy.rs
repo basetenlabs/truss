@@ -14,6 +14,8 @@ use std::time::Duration;
 pub enum RequestCompression {
     /// zstd compression, sent as `Content-Encoding: zstd`.
     Zstd,
+    /// Brotli compression, sent as `Content-Encoding: br`.
+    Brotli,
 }
 
 impl RequestCompression {
@@ -21,6 +23,7 @@ impl RequestCompression {
     pub fn parse(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {
             "zstd" => Some(Self::Zstd),
+            "br" | "brotli" => Some(Self::Brotli),
             _ => None,
         }
     }
@@ -28,6 +31,7 @@ impl RequestCompression {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Zstd => "zstd",
+            Self::Brotli => "br",
         }
     }
 }

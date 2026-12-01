@@ -475,7 +475,7 @@ new RequestProcessingPreference(maxConcurrentRequests?, batchSize?, timeoutS?, m
 - `nonRetryableStatusCodes` (number[], optional): Status codes that should not be retried even if the default policy would retry them
 - `traceContext` (TraceContext, optional): W3C trace context to forward to the model
 - `sendBatchKey` (boolean, optional): Send the call's request ID as `x-baseten-batch-key` on every request, so a deployment running active-active across clusters serves the whole call from one cluster (default: false). Cannot be combined with `x-baseten-batch-key` in `extraHeaders`. Also settable as `preference.sendBatchKey = true`
-- `compression` (string, optional): Compress request bodies. Currently only `"zstd"` is supported (sets `Content-Encoding: zstd`); `null`/`undefined` disables it (default: undefined). Cannot be combined with a `Content-Encoding` entry in `extraHeaders`. Also settable as `preference.compression = "zstd"`
+- `compression` (string, optional): Compress request bodies. Supported: `"zstd"` (`Content-Encoding: zstd`) or `"br"`/`"brotli"` (`Content-Encoding: br`); `null`/`undefined` disables it (default: undefined). Cannot be combined with a `Content-Encoding` entry in `extraHeaders`. Also settable as `preference.compression = "zstd"`
 
 ### Methods
 

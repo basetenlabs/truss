@@ -653,7 +653,7 @@ fn parse_compression(value: Option<String>) -> PyResult<Option<RequestCompressio
         None => Ok(None),
         Some(name) => RequestCompression::parse(&name).map(Some).ok_or_else(|| {
             PyValueError::new_err(format!(
-                "unsupported compression '{name}'; supported values: 'zstd'"
+                "unsupported compression '{name}'; supported values: 'zstd', 'br'"
             ))
         }),
     }
@@ -735,7 +735,7 @@ impl RequestProcessingPreference {
         ))
     }
 
-    /// Compression applied to outgoing request bodies (None or "zstd").
+    /// Compression applied to outgoing request bodies (None, "zstd", or "br"/"brotli").
     #[getter]
     fn compression(&self) -> Option<String> {
         self.compression.clone()

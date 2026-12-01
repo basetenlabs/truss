@@ -232,7 +232,7 @@ fn parse_compression(value: Option<String>) -> napi::Result<Option<RequestCompre
     None => Ok(None),
     Some(name) => RequestCompression::parse(&name).map(Some).ok_or_else(|| {
       napi::Error::from_reason(format!(
-        "unsupported compression '{name}'; supported values: 'zstd'"
+        "unsupported compression '{name}'; supported values: 'zstd', 'br'"
       ))
     }),
   }

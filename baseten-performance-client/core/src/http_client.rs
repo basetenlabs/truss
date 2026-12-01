@@ -12,6 +12,7 @@ use reqwest::{
     Client,
 };
 use std::collections::HashSet;
+use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing;
@@ -46,8 +47,8 @@ where
     R: serde::de::DeserializeOwned,
 {
     let customer_request_id_header = customer_request_id.to_string();
-    let compress = matches!(config.compression, Some(RequestCompression::Zstd));
-    let body = encode_request_body(&payload, compress)?;
+    let compression = config.compression;
+    let body = encode_request_body(&payload, compression)?;
     let response = send_request_with_retry(&request_suffix, config, |attempt_url| {
         let mut request_builder = client
             .post(attempt_url)
@@ -57,8 +58,8 @@ where
             .timeout(request_timeout)
             .header(CUSTOMER_HEADER_NAME, &customer_request_id_header);
 
-        if compress {
-            request_builder = request_builder.header(CONTENT_ENCODING, "zstd");
+        if let Some(compression) = compression {
+            request_builder = request_builder.header(CONTENT_ENCODING, compression.as_str());
         }
 
         request_builder = add_timeout_headers(request_builder, request_timeout);
@@ -107,40 +108,72 @@ impl From<serde_json::Value> for BatchPayload {
 
 /// zstd compression level used for outgoing request bodies.
 const ZSTD_REQUEST_COMPRESSION_LEVEL: i32 = 3;
+/// Brotli quality and window used for outgoing request bodies.
+const BROTLI_REQUEST_COMPRESSION_QUALITY: u32 = 5;
+const BROTLI_REQUEST_LGWIN: u32 = 22;
 
 fn encode_request_body<T: serde::Serialize>(
     payload: &T,
-    compress: bool,
+    compression: Option<RequestCompression>,
 ) -> Result<Bytes, ClientError> {
     let bytes = serde_json::to_vec(payload).map_err(|e| {
         ClientError::Serialization(format!("Failed to serialize request body: {}", e))
     })?;
-    encode_bytes(Bytes::from(bytes), compress)
+    encode_bytes(Bytes::from(bytes), compression)
 }
 
-fn encode_batch_payload(payload: &BatchPayload, compress: bool) -> Result<Bytes, ClientError> {
+fn encode_batch_payload(
+    payload: &BatchPayload,
+    compression: Option<RequestCompression>,
+) -> Result<Bytes, ClientError> {
     match payload {
         // Keep the already-encoded buffer as-is (zero-copy) when not compressing.
-        BatchPayload::Raw(body) if !compress => Ok(body.clone()),
-        BatchPayload::Raw(body) => encode_bytes(body.clone(), true),
+        BatchPayload::Raw(body) if compression.is_none() => Ok(body.clone()),
+        BatchPayload::Raw(body) => encode_bytes(body.clone(), compression),
         BatchPayload::Json(value) => {
             let bytes = serde_json::to_vec(value).map_err(|e| {
                 ClientError::Serialization(format!("Failed to serialize request body: {}", e))
             })?;
-            encode_bytes(Bytes::from(bytes), compress)
+            encode_bytes(Bytes::from(bytes), compression)
         }
     }
 }
 
-fn encode_bytes(bytes: Bytes, compress: bool) -> Result<Bytes, ClientError> {
-    if !compress {
-        return Ok(bytes);
+fn encode_bytes(
+    bytes: Bytes,
+    compression: Option<RequestCompression>,
+) -> Result<Bytes, ClientError> {
+    match compression {
+        None => Ok(bytes),
+        Some(RequestCompression::Zstd) => {
+            zstd::stream::encode_all(bytes.as_ref(), ZSTD_REQUEST_COMPRESSION_LEVEL)
+                .map(Bytes::from)
+                .map_err(|e| {
+                    ClientError::Serialization(format!(
+                        "Failed to zstd-compress request body: {}",
+                        e
+                    ))
+                })
+        }
+        Some(RequestCompression::Brotli) => {
+            let mut output = Vec::new();
+            {
+                let mut writer = brotli::CompressorWriter::new(
+                    &mut output,
+                    4096,
+                    BROTLI_REQUEST_COMPRESSION_QUALITY,
+                    BROTLI_REQUEST_LGWIN,
+                );
+                writer.write_all(bytes.as_ref()).map_err(|e| {
+                    ClientError::Serialization(format!(
+                        "Failed to brotli-compress request body: {}",
+                        e
+                    ))
+                })?;
+            }
+            Ok(Bytes::from(output))
+        }
     }
-    zstd::stream::encode_all(bytes.as_ref(), ZSTD_REQUEST_COMPRESSION_LEVEL)
-        .map(Bytes::from)
-        .map_err(|e| {
-            ClientError::Serialization(format!("Failed to zstd-compress request body: {}", e))
-        })
 }
 
 // Unified HTTP request helper with headers extraction
@@ -162,9 +195,9 @@ pub(crate) async fn send_http_request_with_headers(
     } else {
         ACCEPT_JSON_OR_MSGPACK
     };
-    let compress = matches!(config.compression, Some(RequestCompression::Zstd));
+    let compression = config.compression;
     let body = if method.has_body() {
-        Some(encode_batch_payload(&payload, compress)?)
+        Some(encode_batch_payload(&payload, compression)?)
     } else {
         None
     };
@@ -184,8 +217,8 @@ pub(crate) async fn send_http_request_with_headers(
             request_builder = request_builder
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.clone());
-            if compress {
-                request_builder = request_builder.header(CONTENT_ENCODING, "zstd");
+            if let Some(compression) = compression {
+                request_builder = request_builder.header(CONTENT_ENCODING, compression.as_str());
             }
         }
 
@@ -589,7 +622,7 @@ mod tests {
     use super::*;
     use crate::cancellation::CancellationToken;
     use crate::http::HttpMethod;
-    use crate::{PerformanceClientCore, RequestProcessingPreference};
+    use crate::{PerformanceClientCore, RequestCompression, RequestProcessingPreference};
     use axum::{body::Body, extract::State, http::HeaderMap, routing::post, Router};
     use bytes::Bytes;
     use futures::{stream, StreamExt};
@@ -688,8 +721,7 @@ mod tests {
         assert!(matches!(result, Err(ClientError::Cancellation(_))));
     }
 
-    #[tokio::test]
-    async fn compresses_request_body_with_zstd() {
+    async fn captured_request(compression: RequestCompression) -> (Option<String>, Vec<u8>) {
         type Capture = Option<(Option<String>, Vec<u8>)>;
 
         #[derive(Clone)]
@@ -724,8 +756,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let preference = RequestProcessingPreference::new()
-            .with_compression(crate::split_policy::RequestCompression::Zstd);
+        let preference = RequestProcessingPreference::new().with_compression(compression);
         client
             .process_batch_post_requests(
                 "/v1/embeddings".to_string(),
@@ -736,16 +767,40 @@ mod tests {
             .await
             .unwrap();
 
-        let (encoding, body) = captured
+        let captured = captured
             .0
             .lock()
             .await
             .clone()
             .expect("request should be captured");
         server.abort();
+        captured
+    }
+
+    #[tokio::test]
+    async fn compresses_request_body_with_zstd() {
+        let (encoding, body) = captured_request(RequestCompression::Zstd).await;
         assert_eq!(encoding.as_deref(), Some("zstd"));
         let decoded = zstd::stream::decode_all(body.as_slice()).unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
-        assert_eq!(value, json!({"a": 1}));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(),
+            json!({"a": 1})
+        );
+    }
+
+    #[tokio::test]
+    async fn compresses_request_body_with_brotli() {
+        let (encoding, body) = captured_request(RequestCompression::Brotli).await;
+        assert_eq!(encoding.as_deref(), Some("br"));
+        let mut decoded = Vec::new();
+        std::io::Read::read_to_end(
+            &mut brotli::Decompressor::new(body.as_slice(), 4096),
+            &mut decoded,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(),
+            json!({"a": 1})
+        );
     }
 }

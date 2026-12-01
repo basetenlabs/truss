@@ -240,7 +240,7 @@ class RequestProcessingPreference:
         cancel_token: Optional CancellationToken for cancelling operations.
         extra_headers: Optional dictionary of custom headers to include with all requests.
         send_batch_key: If True, send the call's request ID as x-baseten-batch-key on every request (default: False).
-        compression: Optional request-body compression; None or "zstd" (default: None).
+        compression: Optional request-body compression; None, "zstd", or "br"/"brotli" (default: None).
 
     Example:
         >>> # Use all defaults
@@ -316,8 +316,8 @@ class RequestProcessingPreference:
             send_batch_key: If True, send the call's request ID as x-baseten-batch-key on every request,
                 so a deployment running active-active across clusters serves the whole call from one
                 cluster (default: False). Cannot be combined with x-baseten-batch-key in extra_headers.
-            compression: Optional request-body compression. Supported: None or "zstd"
-                (sets Content-Encoding: zstd). Default: None.
+            compression: Optional request-body compression. Supported: None, "zstd"
+                (Content-Encoding: zstd), or "br"/"brotli" (Content-Encoding: br). Default: None.
         """
 
     # Property definitions with type hints
