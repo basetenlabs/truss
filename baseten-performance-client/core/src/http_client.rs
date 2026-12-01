@@ -590,7 +590,7 @@ mod tests {
     use crate::cancellation::CancellationToken;
     use crate::http::HttpMethod;
     use crate::{PerformanceClientCore, RequestProcessingPreference};
-    use axum::{body::Body, routing::post, Router};
+    use axum::{body::Body, extract::State, http::HeaderMap, routing::post, Router};
     use bytes::Bytes;
     use futures::{stream, StreamExt};
     use serde_json::json;
@@ -690,9 +690,6 @@ mod tests {
 
     #[tokio::test]
     async fn compresses_request_body_with_zstd() {
-        use axum::extract::State;
-        use axum::http::HeaderMap;
-
         type Capture = Option<(Option<String>, Vec<u8>)>;
 
         #[derive(Clone)]
