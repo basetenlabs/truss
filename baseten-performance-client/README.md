@@ -114,10 +114,12 @@ it as `Authorization: Bearer <token>`. The SDK's credentials cache the token and
 it expires. This package does not depend on the SDK; any object with the same method works.
 
 - Python calls the synchronous `access_token(options)` from a worker thread and reads `.token`
-  from the result. Async credentials, such as `AsyncWorkloadIdentityCredentials`, are rejected.
+  from the result. Async credentials, such as `AsyncWorkloadIdentityCredentials`, are rejected
+  when the client is created.
 - Node.js calls `accessToken(options)` and reads `token` from the resolved value.
-- A `401` is returned as is, without asking for another token: on a model endpoint it can come
-  from the model itself.
+- A `401` is returned as is, without retrying: on a model endpoint it can come from the model
+  itself. When Baseten refused the token, the next request passes it as `refused_token`
+  (`refusedToken` in Node.js) so the credentials replace it.
 - If the credentials raise, the call fails without sending the request.
 - `credentials` cannot be combined with `api_key`, and the API key environment variables are not
   read. A per-call `primary_api_key_override` still takes precedence.

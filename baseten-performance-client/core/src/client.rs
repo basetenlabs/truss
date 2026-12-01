@@ -1,4 +1,4 @@
-use crate::auth::{Credential, TokenProvider};
+use crate::auth::{Credential, ProvidedToken, TokenProvider};
 use crate::cancellation::JoinSetGuard;
 use crate::client_spans::start_call_span;
 use crate::constants::*;
@@ -169,7 +169,7 @@ pub struct PerformanceClientCore {
     pub api_key: String,
 
     /// Supplies the bearer token instead of `api_key` when set
-    token_provider: Option<Arc<dyn TokenProvider>>,
+    token_provider: Option<Arc<ProvidedToken>>,
 
     /// Base URL for the API endpoint
     ///
@@ -261,7 +261,7 @@ impl PerformanceClientCore {
 
         let client = PerformanceClientCore {
             api_key,
-            token_provider,
+            token_provider: token_provider.map(|provider| Arc::new(ProvidedToken::new(provider))),
             base_url: base_url.into(),
             client_wrapper,
             endpoint_router,

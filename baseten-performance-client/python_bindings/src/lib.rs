@@ -82,15 +82,22 @@ where
 /// Gets the bearer token of each request from Python `credentials`, any object shaped like
 /// `baseten.client.Credentials`: `access_token(options)` returning an object with a `token` str.
 /// Duck-typed so this package does not depend on the baseten SDK.
+const ASYNC_CREDENTIALS_MESSAGE: &str = "credentials.access_token must be synchronous; pass sync \
+     credentials, such as WorkloadIdentityCredentials rather than AsyncWorkloadIdentityCredentials";
+
 struct PyCredentials {
     credentials: Arc<Py<PyAny>>,
 }
 
 impl PyCredentials {
-    fn access_token(py: Python<'_>, credentials: &Py<PyAny>) -> PyResult<String> {
-        // Mirrors baseten.client.AccessTokenOptions; no token has been refused.
+    fn access_token(
+        py: Python<'_>,
+        credentials: &Py<PyAny>,
+        refused_token: Option<String>,
+    ) -> PyResult<String> {
+        // Mirrors baseten.client.AccessTokenOptions.
         let fields = PyDict::new(py);
-        fields.set_item("refused_token", py.None())?;
+        fields.set_item("refused_token", refused_token)?;
         let options = py
             .import("types")?
             .getattr("SimpleNamespace")?
@@ -101,10 +108,7 @@ impl PyCredentials {
             if access_token.hasattr("close")? {
                 access_token.call_method0("close")?;
             }
-            return Err(PyTypeError::new_err(
-                "credentials.access_token must be synchronous; pass sync credentials, \
-                 such as WorkloadIdentityCredentials rather than AsyncWorkloadIdentityCredentials",
-            ));
+            return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
         }
         access_token.getattr("token")?.extract::<String>()
     }
@@ -112,13 +116,13 @@ impl PyCredentials {
 
 #[async_trait]
 impl TokenProvider for PyCredentials {
-    async fn token(&self) -> Result<String, ClientError> {
+    async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
         let credentials = Arc::clone(&self.credentials);
         // A blocking thread waits for the GIL, so a busy interpreter cannot stall a runtime worker.
         tokio::task::spawn_blocking(move || {
-            Python::with_gil(|py| Self::access_token(py, &credentials)).map_err(|err| {
-                ClientError::Network(format!("credentials.access_token failed: {err}"))
-            })
+            Python::with_gil(|py| Self::access_token(py, &credentials, refused_token)).map_err(
+                |err| ClientError::Network(format!("credentials.access_token failed: {err}")),
+            )
         })
         .await
         .map_err(|err| {
@@ -911,11 +915,21 @@ impl PerformanceClient {
             }
             Some(credentials) => {
                 let access_token = credentials.bind(py).getattr("access_token");
-                if !access_token.is_ok_and(|method| method.is_callable()) {
-                    return Err(PyTypeError::new_err(
-                        "credentials must have an access_token(options) method, \
-                         like baseten.client.WorkloadIdentityCredentials",
-                    ));
+                let access_token = match access_token {
+                    Ok(method) if method.is_callable() => method,
+                    _ => {
+                        return Err(PyTypeError::new_err(
+                            "credentials must have an access_token(options) method, \
+                             like baseten.client.WorkloadIdentityCredentials",
+                        ));
+                    }
+                };
+                if py
+                    .import("inspect")?
+                    .call_method1("iscoroutinefunction", (access_token,))?
+                    .is_truthy()?
+                {
+                    return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
                 }
                 PerformanceClientCore::new_with_token_provider(
                     base_url,

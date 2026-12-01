@@ -104,7 +104,7 @@ test('HttpClientWrapper from one client can be used in another', (t) => {
 })
 
 // Runs run(client) against a local server and returns each request's headers.
-// Bearer tokens in rejectedTokens get a 401 with error="invalid_token".
+// Bearer tokens in rejectedTokens get the 401 Baseten answers a refused token with.
 async function recordRequestHeaders(t, run, {credentials, rejectedTokens = []} = {}) {
   const seen = []
   const server = createServer((req, res) => {
@@ -112,7 +112,7 @@ async function recordRequestHeaders(t, run, {credentials, rejectedTokens = []} =
     req.resume()
     if (rejectedTokens.includes(req.headers.authorization.replace(/^Bearer /, ''))) {
       res.statusCode = 401
-      res.setHeader('WWW-Authenticate', 'Bearer error="invalid_token"')
+      res.setHeader('WWW-Authenticate', 'Bearer realm="baseten", error="invalid_token"')
       res.end()
       return
     }
@@ -195,8 +195,9 @@ test('credentials supply the bearer token of every request', async (t) => {
   t.deepEqual(options, [{}, {}, {}])
 })
 
-test('credentials are not asked again after a 401', async (t) => {
+test('a refused token is passed to the next call, not retried', async (t) => {
   const tokens = ['stale', 'fresh']
+  const options = []
   const seen = await recordRequestHeaders(
     t,
     async (client) => {
@@ -204,13 +205,21 @@ test('credentials are not asked again after a 401', async (t) => {
       const preference = new RequestProcessingPreference(...Array(9).fill(undefined), maxRetries)
       t.is(preference.maxRetries, 0)
       await t.throwsAsync(client.batchPost('/echo', [{}], preference), {message: /401/})
+      await client.batchPost('/echo', [{}])
     },
-    {credentials: credentialsFrom(async () => ({token: tokens.shift()})), rejectedTokens: ['stale']},
+    {
+      credentials: credentialsFrom(async (opts) => {
+        options.push(opts)
+        return {token: tokens.shift()}
+      }),
+      rejectedTokens: ['stale'],
+    },
   )
   t.deepEqual(
     seen.map((headers) => headers.authorization),
-    ['Bearer stale'],
+    ['Bearer stale', 'Bearer fresh'],
   )
+  t.deepEqual(options, [{}, {refusedToken: 'stale'}])
 })
 
 test('credentials failures fail the call without sending it', async (t) => {

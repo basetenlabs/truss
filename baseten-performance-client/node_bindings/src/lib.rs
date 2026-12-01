@@ -13,7 +13,7 @@ use baseten_performance_client_core::{
 use async_trait::async_trait;
 use napi::bindgen_prelude::Promise;
 use napi::threadsafe_function::{ErrorStrategy, ThreadSafeCallContext, ThreadsafeFunction};
-use napi::{Env, JsFunction, JsObject, JsUnknown};
+use napi::{Env, JsFunction, JsObject};
 use napi_derive::napi;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -66,9 +66,10 @@ const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
   if (typeof credentials?.accessToken !== 'function') {
     throw new TypeError('credentials must have an accessToken(options) method, like WorkloadIdentityCredentials from @basetenlabs/client')
   }
-  return () => {
+  return (refusedToken) => {
     try {
-      return Promise.resolve(credentials.accessToken({})).then(
+      const options = refusedToken === undefined ? {} : { refusedToken }
+      return Promise.resolve(credentials.accessToken(options)).then(
         (accessToken) => typeof accessToken?.token === 'string'
           ? { token: accessToken.token }
           : { error: `credentials.accessToken must resolve to { token: string }, got ${typeof accessToken?.token}` },
@@ -82,7 +83,7 @@ const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
 
 /// Asks JS `credentials.accessToken()` on the main thread for the bearer token of each request.
 struct JsCredentials {
-  settled_access_token: ThreadsafeFunction<(), ErrorStrategy::Fatal>,
+  settled_access_token: ThreadsafeFunction<Option<String>, ErrorStrategy::Fatal>,
 }
 
 impl JsCredentials {
@@ -90,8 +91,12 @@ impl JsCredentials {
     let settle: JsFunction = env.run_script(SETTLE_CREDENTIALS_JS)?;
     let settled: JsFunction = settle.call(None, &[credentials])?.try_into()?;
     let mut settled_access_token = settled
-      .create_threadsafe_function(0, |_ctx: ThreadSafeCallContext<()>| {
-        Ok(Vec::<JsUnknown>::new())
+      .create_threadsafe_function(0, |ctx: ThreadSafeCallContext<Option<String>>| {
+        let refused_token = match ctx.value {
+          Some(token) => ctx.env.create_string(&token)?.into_unknown(),
+          None => ctx.env.get_undefined()?.into_unknown(),
+        };
+        Ok(vec![refused_token])
       })?;
     // The credentials alone must not keep the Node.js process alive.
     settled_access_token.unref(env)?;
@@ -103,10 +108,10 @@ impl JsCredentials {
 
 #[async_trait]
 impl TokenProvider for JsCredentials {
-  async fn token(&self) -> Result<String, ClientError> {
+  async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
     let outcome: Promise<JsonValue> = self
       .settled_access_token
-      .call_async(())
+      .call_async(refused_token)
       .await
       .map_err(|err| ClientError::Network(format!("credentials.accessToken call failed: {err}")))?;
     let outcome = outcome

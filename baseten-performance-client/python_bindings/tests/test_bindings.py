@@ -269,7 +269,7 @@ def test_get_wrapper_from_client_and_reuse():
 def _record_request_headers(run, rejected_tokens=(), **client_kwargs):
     """Runs run(client) against a local server and returns each request's headers.
 
-    Bearer tokens in rejected_tokens get a 401 with error="invalid_token".
+    Bearer tokens in rejected_tokens get the 401 Baseten answers a refused token with.
     """
     seen = []
     client_kwargs.setdefault(
@@ -283,7 +283,9 @@ def _record_request_headers(run, rejected_tokens=(), **client_kwargs):
             token = self.headers["authorization"][len("Bearer ") :]
             if token in rejected_tokens:
                 self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Bearer error="invalid_token"')
+                self.send_header(
+                    "WWW-Authenticate", 'Bearer realm="baseten", error="invalid_token"'
+                )
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -374,19 +376,29 @@ def test_credentials_supply_the_bearer_token_of_every_request():
     assert [options.refused_token for options in credentials.options] == [None] * 3
 
 
-def test_credentials_are_not_asked_again_after_401():
+def test_refused_token_is_passed_to_the_next_call_not_retried():
     import requests
+
+    credentials = _Credentials("stale", "fresh")
 
     def run(client):
         with pytest.raises(requests.exceptions.HTTPError):
             client.batch_post(
                 "/echo", [{}], preference=RequestProcessingPreference(max_retries=0)
             )
+        client.batch_post("/echo", [{}])
 
     seen = _record_request_headers(
-        run, rejected_tokens={"stale"}, credentials=_Credentials("stale", "fresh")
+        run, rejected_tokens={"stale"}, credentials=credentials
     )
-    assert [headers["authorization"] for headers in seen] == ["Bearer stale"]
+    assert [headers["authorization"] for headers in seen] == [
+        "Bearer stale",
+        "Bearer fresh",
+    ]
+    assert [options.refused_token for options in credentials.options] == [
+        None,
+        "stale",
+    ]
 
 
 def test_credentials_work_with_async_methods():
@@ -412,16 +424,23 @@ def test_credentials_exception_fails_the_call():
     assert _record_request_headers(run, credentials=Failing()) == []
 
 
-def test_async_credentials_are_rejected_at_call_time():
+def test_async_credentials_are_rejected():
     class AsyncOnly:
         async def access_token(self, options):
             return SimpleNamespace(token="token")
+
+    with pytest.raises(TypeError, match="must be synchronous"):
+        PerformanceClient("http://127.0.0.1:1", credentials=AsyncOnly())
+
+    class ReturnsAwaitable:
+        def access_token(self, options):
+            return AsyncOnly().access_token(options)
 
     def run(client):
         with pytest.raises(ValueError, match="must be synchronous"):
             client.batch_post("/echo", [{}])
 
-    assert _record_request_headers(run, credentials=AsyncOnly()) == []
+    assert _record_request_headers(run, credentials=ReturnsAwaitable()) == []
 
 
 def test_credentials_validation():

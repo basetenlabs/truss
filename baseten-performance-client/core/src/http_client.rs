@@ -421,6 +421,9 @@ async fn send_request_with_retry(
                 if status.is_success() {
                     return Ok(resp);
                 }
+                config
+                    .credential
+                    .note_refusal(status, resp.headers(), &token);
 
                 let retryable = is_retryable_status(status.as_u16(), config);
                 let should_retry = retryable && retries_done < max_retries;
@@ -633,7 +636,7 @@ fn is_retryable_status(status: u16, config: &RequestProcessingConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{Credential, TokenProvider};
+    use crate::auth::{Credential, ProvidedToken, TokenProvider};
     use crate::cancellation::CancellationToken;
     use crate::http::HttpMethod;
     use crate::{PerformanceClientCore, RequestCompression, RequestProcessingPreference};
@@ -835,7 +838,7 @@ mod tests {
 
     #[async_trait]
     impl TokenProvider for RecordingTokenProvider {
-        async fn token(&self) -> Result<String, ClientError> {
+        async fn token(&self, _refused_token: Option<String>) -> Result<String, ClientError> {
             let mut calls = self.released_at_call.lock().unwrap();
             calls.push(self.released.load(Ordering::SeqCst));
             Ok(format!("token-{}", calls.len()))
@@ -875,7 +878,7 @@ mod tests {
             .pair_with_credential_validate_and_convert(
                 base_url,
                 1,
-                Credential::TokenProvider(provider.clone()),
+                Credential::TokenProvider(Arc::new(ProvidedToken::new(provider.clone()))),
             )
             .unwrap();
 

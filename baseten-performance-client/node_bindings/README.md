@@ -446,8 +446,9 @@ every HTTP attempt, and the resolved `token` is sent as `Authorization: Bearer <
 credentials cache the token and refresh it before it expires. This package does not depend on the
 SDK; any object with the same method works.
 
-- A `401` is returned as is, without asking for another token: on a model endpoint it can come
-  from the model itself.
+- A `401` is returned as is, without retrying: on a model endpoint it can come from the model
+  itself. When Baseten refused the token, the next request passes it as `refusedToken` so the
+  credentials replace it.
 - If `accessToken` throws, rejects or resolves without a string `token`, the call rejects without
   sending the request.
 - `credentials` cannot be combined with `apiKey`, and the API key environment variables are not
