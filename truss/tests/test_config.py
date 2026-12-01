@@ -1546,6 +1546,43 @@ def test_websocket_options_ping_values(tmp_path):
     assert dumped["runtime"]["transport"]["ping_timeout_seconds"] == 10
 
 
+@pytest.mark.parametrize("verbose", [False, True])
+@pytest.mark.parametrize(
+    "settings",
+    [None, {}, {"enabled": False}]
+    + [
+        {"enabled": True, "mode": mode, "disable_restore": True}
+        for mode in ["none", "custom", "vllm", "sglang"]
+    ],
+)
+def test_gpu_snapshot_round_trip(settings, verbose):
+    runtime = {} if settings is None else {"gpu_snapshot": settings}
+    config = TrussConfig.from_dict({"runtime": runtime})
+    config.validate_forbid_extra()
+    serialized = config.to_dict(verbose=verbose)
+    restored = TrussConfig.from_dict(serialized)
+
+    assert restored.runtime.gpu_snapshot == config.runtime.gpu_snapshot
+    assert (restored.runtime.gpu_snapshot is None) == (settings is None)
+    if settings is not None:
+        assert "gpu_snapshot" in serialized["runtime"]
+        assert restored.runtime.gpu_snapshot.enabled == settings.get("enabled", False)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"enabled": "true"},
+        {"enabled": 1},
+        {"mode": "invalid"},
+        {"disable_restore": "false"},
+    ],
+)
+def test_gpu_snapshot_rejects_invalid_settings(settings):
+    with pytest.raises(pydantic.ValidationError):
+        TrussConfig.from_dict({"runtime": {"gpu_snapshot": settings}})
+
+
 def test_resources_transport_read_unspecified(tmp_path):
     yaml_content = """
     """
