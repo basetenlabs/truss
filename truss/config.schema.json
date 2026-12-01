@@ -834,6 +834,35 @@
       "title": "GRPCOptions",
       "type": "object"
     },
+    "GpuSnapshot": {
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "mode": {
+          "default": "none",
+          "enum": [
+            "none",
+            "custom",
+            "vllm",
+            "sglang",
+            "auto"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "disable_restore": {
+          "default": false,
+          "title": "Disable Restore",
+          "type": "boolean"
+        }
+      },
+      "title": "GpuSnapshot",
+      "type": "object"
+    },
     "HTTPOptions": {
       "properties": {
         "kind": {
@@ -1308,6 +1337,18 @@
         },
         "health_checks": {
           "$ref": "#/$defs/HealthChecks"
+        },
+        "gpu_snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "GPU snapshot settings for this deployment."
         },
         "oidc": {
           "$ref": "#/$defs/OIDC",
