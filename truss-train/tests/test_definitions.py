@@ -24,6 +24,7 @@ from truss_train.definitions import (
     ModelWeightsFormat,
     RegistrySecretDockerAuth,
     Runtime,
+    RuntimeOIDC,
     SecretReference,
     TrainingJob,
     TrainingProject,
@@ -549,3 +550,14 @@ def test_cache_config_serializes_persistent_home(persistent_home):
     )
 
     assert runtime.model_dump()["cache_config"]["persistent_home"] is persistent_home
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_runtime_oidc_serializes(enabled):
+    runtime = Runtime(oidc=RuntimeOIDC(enabled=enabled))
+
+    assert runtime.model_dump()["oidc"] == {"enabled": enabled}
+
+
+def test_runtime_oidc_defaults_off():
+    assert Runtime().model_dump()["oidc"] == {"enabled": False}
