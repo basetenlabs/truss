@@ -195,7 +195,7 @@ wheels = [
 
 [[package]]
 name = "b10-msgpack-numpy"
-version = "0.4.8"
+version = "0.4.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgpack", version = "1.1.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -204,9 +204,9 @@ dependencies = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "numpy", version = "2.3.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ca/94/0a6b8a2d8167bbfc517a3032035b580bf91873e8dad301bb2768d5b5f601/b10_msgpack_numpy-0.4.8.tar.gz", hash = "sha256:2ad2ad724ac15a3d0c6f72d6d4efd062692e00591223e8a80eeaea75bb7fc0a3", size = 11343, upload-time = "2026-11-09T22:24:49.255Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ac/e8/6fa0e7512a9c610db3ad28d7d68e54b2b88d085d3b67b69cb0bdd5684c56/b10_msgpack_numpy-0.4.8.1.tar.gz", hash = "sha256:154536be2002e6bf366156b01f6f8dbabb503a08c28d15057bb62884e757f4c9", size = 11915, upload-time = "2026-12-02T20:48:57.685Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a9/0c/65498f97051caabd5a584f9600dd30f0bd597a881ea431f60acd670850d6/b10_msgpack_numpy-0.4.8-py2.py3-none-any.whl", hash = "sha256:cc9d8283cebcb88f49e79664e328c432e2a0398ddf54d27c33121edfc22f8ded", size = 7983, upload-time = "2026-11-09T22:24:47.974Z" },
+    { url = "https://files.pythonhosted.org/packages/18/f8/3530a49b558cf9b895f475821e96883619c60fc51800c6eb25e33cd66391/b10_msgpack_numpy-0.4.8.1-py2.py3-none-any.whl", hash = "sha256:3057cf5887b93fa7a8a6ce8b26173ed5d34a1c25ed8c5de2b51351fbbc990275", size = 8126, upload-time = "2026-12-02T20:48:56.613Z" },
 ]
 
 [[package]]
@@ -4009,7 +4009,7 @@ dev = [
 ]
 dev-server = [
     { name = "aiohttp", specifier = ">3.11.13" },
-    { name = "b10-msgpack-numpy", specifier = ">=0.4.8" },
+    { name = "b10-msgpack-numpy", specifier = ">=0.4.8.1" },
     { name = "fastapi", specifier = ">0.114" },
     { name = "flask", specifier = ">=2.3.3,<3" },
     { name = "msgpack", specifier = ">=1.0.2" },
