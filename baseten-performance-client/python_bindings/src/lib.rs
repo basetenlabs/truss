@@ -959,44 +959,25 @@ impl PerformanceClient {
     }
 }
 
-fn convert_batch_payload(py: Python, index: usize, payload: PyObject) -> PyResult<BatchPayload> {
-    let payload = payload.bind(py);
-    match payload.downcast::<PyBytes>() {
-        // Borrow the Python bytes object and keep it alive without copying the body.
-        Ok(bytes) => Ok(BatchPayload::Raw(bytes::Bytes::from_owner(
-            PyBackedBytes::from(bytes.clone()),
-        ))),
-        Err(_) => pythonize::depythonize(payload)
-            .map(BatchPayload::Json)
-            .map_err(|error| {
-                PyValueError::new_err(format!(
-                    "Failed to depythonize payload at index {index}: {error}"
-                ))
-            }),
-    }
-}
-
+/// Runs with the GIL held: `bytes` items are only referenced, everything else is depythonized.
 fn collect_batch_payloads(py: Python, payloads: Vec<PyObject>) -> PyResult<Vec<BatchPayload>> {
-    payloads
-        .into_iter()
-        .enumerate()
-        .map(|(index, payload)| convert_batch_payload(py, index, payload))
-        .collect()
-}
-
-fn collect_batch_payloads_per_item(
-    py: Python,
-    payloads: Vec<PyObject>,
-) -> PyResult<Vec<BatchPayload>> {
-    py.allow_threads(move || {
-        payloads
-            .into_iter()
-            .enumerate()
-            .map(|(index, payload)| {
-                Python::with_gil(|py| convert_batch_payload(py, index, payload))
-            })
-            .collect()
-    })
+    let mut out = Vec::with_capacity(payloads.len());
+    for (idx, py_obj) in payloads.into_iter().enumerate() {
+        let bound_obj = py_obj.bind(py);
+        out.push(match bound_obj.downcast::<PyBytes>() {
+            // No copy: the request body borrows the Python bytes object and keeps it alive.
+            Ok(bytes) => {
+                BatchPayload::Raw(bytes::Bytes::from_owner(PyBackedBytes::from(bytes.clone())))
+            }
+            Err(_) => BatchPayload::Json(pythonize::depythonize(bound_obj).map_err(|e| {
+                PyValueError::new_err(format!(
+                    "Failed to depythonize payload at index {}: {}",
+                    idx, e
+                ))
+            })?),
+        });
+    }
+    Ok(out)
 }
 
 /// Convert ordered responses from a detached thread, holding the GIL for one item at a time.
@@ -1558,7 +1539,7 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Payloads list cannot be empty"));
         }
 
-        let payloads_json = collect_batch_payloads_per_item(py, payloads)?;
+        let payloads_json = collect_batch_payloads(py, payloads)?;
 
         let core_client = self.core_client.clone();
         let rt = Arc::clone(&self.runtime);
@@ -1604,7 +1585,7 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Payloads list cannot be empty"));
         }
 
-        let payloads_json = collect_batch_payloads_per_item(py, payloads)?;
+        let payloads_json = collect_batch_payloads(py, payloads)?;
 
         let core_client = self.core_client.clone();
 
