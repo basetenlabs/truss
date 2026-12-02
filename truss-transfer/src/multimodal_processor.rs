@@ -6,15 +6,15 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::collections::HashMap;
 use std::future::Future;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::NamedTempFile;
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::oneshot;
 
 const MAX_AUDIO_INPUT_BYTES: usize = 64 * 1024 * 1024;
-const MAX_AUDIO_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_AUDIO_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_FFMPEG_STDERR_BYTES: u64 = 64 * 1024;
 
 enum AudioInput {
@@ -209,7 +209,7 @@ fn decode_base64(encoded: &str) -> Result<Vec<u8>, String> {
     }
     general_purpose::STANDARD
         .decode(encoded)
-        .map_err(|e| format!("Base64 decode failed: {e}"))
+        .map_err(|e| format!("Base64 decode failed: {}", e))
 }
 
 struct ProcessedAudio {
@@ -231,8 +231,6 @@ async fn process_audio(
         .await
         .map_err(|e| format!("Task join failed: {e}"))?
         .map_err(|e| format!("Failed to create temp file: {e}"))?;
-    // Write through the original private handle and keep cleanup ownership while
-    // downloading and while ffmpeg reads the path.
     let (file, temp_path) = temp_file.into_parts();
     let mut file = tokio::fs::File::from_std(file);
 
@@ -243,163 +241,144 @@ async fn process_audio(
             while let Some(chunk) = stream
                 .try_next()
                 .await
-                .map_err(|e| format!("Failed to read stream chunk: {e}"))?
+                .map_err(|e| format!("Failed to read stream chunk: {}", e))?
             {
                 size += chunk.len();
                 check_input_size(size)?;
                 file.write_all(&chunk)
                     .await
-                    .map_err(|e| format!("Failed to write to file: {e}"))?;
+                    .map_err(|e| format!("Failed to write to file: {}", e))?;
             }
         }
         AudioInput::Bytes(bytes) => {
             file.write_all(&bytes)
                 .await
-                .map_err(|e| format!("Failed to write to file: {e}"))?;
+                .map_err(|e| format!("Failed to write to file: {}", e))?;
         }
     }
     file.flush()
         .await
-        .map_err(|e| format!("Failed to flush file: {e}"))?;
+        .map_err(|e| format!("Failed to flush file: {}", e))?;
     drop(file);
 
-    let processing_start = Instant::now();
-    // If the caller goes away, the decoding task stops ffmpeg and waits for it
-    // to release the input before dropping the path.
-    let (cancel_on_drop, cancelled) = oneshot::channel();
-    let decoding = tokio::spawn(decode_audio(temp_path, config.clone(), cancelled));
-    let audio_data = decoding
-        .await
-        .map_err(|e| format!("Task join failed: {e}"))??;
-    drop(cancel_on_drop);
+    let config = config.clone();
+    // The decoder task owns the input until ffmpeg exits, even if its caller is dropped.
+    let (_cancel_on_drop, cancelled) = oneshot::channel();
+    let (samples, processing_us) = tokio::spawn(async move {
+        let processing_start = Instant::now();
 
-    let samples = audio_data
-        .chunks(4)
-        .map(|chunk| {
-            let bytes = chunk.try_into().unwrap_or([0, 0, 0, 0]);
-            f32::from_le_bytes(bytes)
-        })
-        .collect();
+        let mut ffmpeg_cmd = Command::new("ffmpeg");
+        ffmpeg_cmd.arg("-i").arg(temp_path.as_os_str());
+        ffmpeg_cmd.arg("-f").arg(&config.format);
 
-    let finished = Instant::now();
+        if let Some(codec) = &config.codec {
+            ffmpeg_cmd.arg("-acodec").arg(codec);
+        }
+
+        if let Some(channels) = config.channels {
+            ffmpeg_cmd.arg("-ac").arg(channels.to_string());
+        }
+
+        if let Some(sample_rate) = config.sample_rate {
+            ffmpeg_cmd.arg("-ar").arg(sample_rate.to_string());
+        }
+
+        if config.use_dynamic_normalization.unwrap_or(false) {
+            ffmpeg_cmd.args(["-af", "dynaudnorm"]);
+        }
+
+        for arg in &config.raw_ffmpeg_args {
+            ffmpeg_cmd.arg(arg);
+        }
+
+        ffmpeg_cmd.arg("-y").arg("-");
+
+        let output = run_ffmpeg(&mut ffmpeg_cmd, cancelled)
+            .await
+            .map_err(|e| format!("ffmpeg execution failed: {e}"))?;
+        drop(temp_path);
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            eprintln!("ffmpeg command: {:?}", ffmpeg_cmd);
+            return Err(format!("ffmpeg command line execution failed: {}", stderr));
+        }
+
+        let audio_data = output.stdout;
+        let samples: Vec<f32> = audio_data
+            .chunks(4)
+            .map(|chunk: &[u8]| {
+                let bytes: [u8; 4] = chunk.try_into().unwrap_or([0, 0, 0, 0]);
+                f32::from_le_bytes(bytes)
+            })
+            .collect();
+
+        let processing_us = processing_start.elapsed().as_secs_f64() * 1_000_000.0;
+        Ok::<(Vec<f32>, f64), String>((samples, processing_us))
+    })
+    .await
+    .map_err(|e| format!("Task join failed: {}", e))??;
+
+    let total_us = start.elapsed().as_secs_f64() * 1_000_000.0;
+
     Ok(ProcessedAudio {
         samples,
         timing: TimingInfo {
-            total_us: (finished - start).as_secs_f64() * 1_000_000.0,
+            total_us,
             download_us: 0.0,
-            processing_us: (finished - processing_start).as_secs_f64() * 1_000_000.0,
+            processing_us,
         },
     })
 }
 
-async fn decode_audio(
-    temp_path: TempPath,
-    config: AudioProcessorConfig,
-    cancelled: oneshot::Receiver<()>,
-) -> Result<Vec<u8>, String> {
-    let mut ffmpeg_cmd = Command::new("ffmpeg");
-    ffmpeg_cmd.arg("-i").arg(temp_path.as_os_str());
-    ffmpeg_cmd.arg("-f").arg(&config.format);
-
-    if let Some(codec) = &config.codec {
-        ffmpeg_cmd.arg("-acodec").arg(codec);
-    }
-
-    if let Some(channels) = config.channels {
-        ffmpeg_cmd.arg("-ac").arg(channels.to_string());
-    }
-
-    if let Some(sample_rate) = config.sample_rate {
-        ffmpeg_cmd.arg("-ar").arg(sample_rate.to_string());
-    }
-
-    if config.use_dynamic_normalization.unwrap_or(false) {
-        ffmpeg_cmd.args(["-af", "dynaudnorm"]);
-    }
-
-    ffmpeg_cmd.args(&config.raw_ffmpeg_args);
-    ffmpeg_cmd.args(["-y", "-"]);
-
-    let mut child = ffmpeg_cmd
+async fn run_ffmpeg(cmd: &mut Command, cancelled: oneshot::Receiver<()>) -> io::Result<Output> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("ffmpeg execution failed: {e}"))?;
-    let output = tokio::select! {
-        _ = cancelled => Err("Audio processing cancelled".to_string()),
-        output = async {
-            let (audio_data, diagnostics) = read_ffmpeg_output(&mut child).await?;
-            let status = child.wait().await.map_err(|e| format!("ffmpeg execution failed: {e}"))?;
-            Ok((audio_data, diagnostics, status))
-        } => output,
-    };
-    let (audio_data, diagnostics, status) = match output {
-        Ok(output) => output,
-        Err(error) => {
-            child
-                .kill()
-                .await
-                .map_err(|e| format!("{error}; failed to stop ffmpeg: {e}"))?;
-            return Err(error);
-        }
-    };
-    if !status.success() {
-        let stderr = String::from_utf8_lossy(&diagnostics);
-        eprintln!("ffmpeg command: {:?}", ffmpeg_cmd);
-        return Err(format!("ffmpeg command line execution failed: {stderr}"));
-    }
-    Ok(audio_data)
-}
-
-async fn read_ffmpeg_output(child: &mut Child) -> Result<(Vec<u8>, Vec<u8>), String> {
+        .spawn()?;
     let mut stdout = child.stdout.take().expect("ffmpeg stdout is piped");
     let mut stderr = child.stderr.take().expect("ffmpeg stderr is piped");
-    let read_stdout = async {
-        let mut audio_data = Vec::new();
-        (&mut stdout)
-            .take(MAX_AUDIO_OUTPUT_BYTES as u64)
-            .read_to_end(&mut audio_data)
-            .await
-            .map_err(|e| format!("Failed to read ffmpeg output: {e}"))?;
-        if stdout
-            .read(&mut [0])
-            .await
-            .map_err(|e| format!("Failed to read ffmpeg output: {e}"))?
-            != 0
-        {
-            return Err(format!(
-                "Audio output exceeds {MAX_AUDIO_OUTPUT_BYTES} bytes"
-            ));
-        }
-        Ok(audio_data)
+    let result = tokio::select! {
+        _ = cancelled => Err(io::Error::new(io::ErrorKind::Interrupted, "Audio processing cancelled")),
+        result = async {
+            let mut audio = Vec::new();
+            let mut diagnostics = Vec::new();
+            let read_audio = async {
+                (&mut stdout).take(MAX_AUDIO_OUTPUT_BYTES).read_to_end(&mut audio).await?;
+                if stdout.read(&mut [0]).await? != 0 {
+                    return Err(io::Error::other(format!("Audio output exceeds {MAX_AUDIO_OUTPUT_BYTES} bytes")));
+                }
+                Ok(())
+            };
+            let read_diagnostics = async {
+                (&mut stderr).take(MAX_FFMPEG_STDERR_BYTES).read_to_end(&mut diagnostics).await?;
+                io::copy(&mut stderr, &mut io::sink()).await?;
+                Ok(())
+            };
+            let (status, (), ()) = tokio::try_join!(child.wait(), read_audio, read_diagnostics)?;
+            Ok(Output { status, stdout: audio, stderr: diagnostics })
+        } => result,
     };
-    let read_stderr = async {
-        let mut diagnostics = Vec::new();
-        (&mut stderr)
-            .take(MAX_FFMPEG_STDERR_BYTES)
-            .read_to_end(&mut diagnostics)
-            .await
-            .map_err(|e| format!("Failed to read ffmpeg diagnostics: {e}"))?;
-        // Continue draining so that ffmpeg can exit even when diagnostics fill the pipe.
-        io::copy(&mut stderr, &mut io::sink())
-            .await
-            .map_err(|e| format!("Failed to drain ffmpeg diagnostics: {e}"))?;
-        Ok(diagnostics)
-    };
-    tokio::try_join!(read_stdout, read_stderr)
+    if result.is_err() {
+        child.kill().await?;
+    }
+    result
 }
 
-async fn with_audio_timeout<T>(
+fn audio_future_into_py(
+    py: Python<'_>,
     timeout_secs: u64,
-    future: impl Future<Output = PyResult<T>>,
-) -> PyResult<T> {
-    tokio::time::timeout(Duration::from_secs(timeout_secs), future)
-        .await
-        .map_err(|_| {
-            PyException::new_err(format!("Audio processing timed out after {timeout_secs}s"))
-        })?
+    future: impl Future<Output = PyResult<PyObject>> + Send + 'static,
+) -> PyResult<Bound<'_, PyAny>> {
+    pyo3_async_runtimes::tokio::future_into_py(py, async move {
+        tokio::time::timeout(Duration::from_secs(timeout_secs), future)
+            .await
+            .map_err(|_| {
+                PyException::new_err(format!("Audio processing timed out after {timeout_secs}s"))
+            })?
+    })
 }
 
 /// Audio calls allow up to 64 MiB of input and 256 MiB of decoder output.
@@ -482,10 +461,7 @@ impl MultimodalProcessor {
             })
         };
 
-        pyo3_async_runtimes::tokio::future_into_py(
-            py,
-            with_audio_timeout(self.timeout_secs, future),
-        )
+        audio_future_into_py(py, self.timeout_secs, future)
     }
 
     #[pyo3(signature = (encoded, audio_config))]
@@ -517,10 +493,7 @@ impl MultimodalProcessor {
             })
         };
 
-        pyo3_async_runtimes::tokio::future_into_py(
-            py,
-            with_audio_timeout(self.timeout_secs, future),
-        )
+        audio_future_into_py(py, self.timeout_secs, future)
     }
 
     #[pyo3(signature = (audio_bytes, audio_config))]
@@ -550,10 +523,7 @@ impl MultimodalProcessor {
             })
         };
 
-        pyo3_async_runtimes::tokio::future_into_py(
-            py,
-            with_audio_timeout(self.timeout_secs, future),
-        )
+        audio_future_into_py(py, self.timeout_secs, future)
     }
 
     #[pyo3(signature = (url, /, headers=None))]
