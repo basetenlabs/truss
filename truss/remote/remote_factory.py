@@ -170,8 +170,9 @@ class RemoteFactory:
         skips the keyring, for callers that authenticate another way.
         """
         if env_config := env_remote_config():
-            # Only `get_available_config_names` hands out ENV_REMOTE_NAME, so
-            # any other name was typed as `--remote` and cannot be honored.
+            # Only `get_available_config_names` and `default_remote_name` hand out
+            # ENV_REMOTE_NAME, so any other name was chosen by the caller and
+            # cannot be honored.
             if remote_name != ENV_REMOTE_NAME:
                 raise ValueError(
                     f"Cannot use remote {remote_name!r}: {REMOTE_URL_ENV} and "

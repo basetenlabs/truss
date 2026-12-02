@@ -601,18 +601,18 @@
 
  **Parameters:**
 
--| Name                     | Type                            | Default     | Description                                                                                                                                                  |
--|--------------------------|---------------------------------|-------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------|
--| `entrypoint`             | *Type[ChainletT]*               |             | The chainlet class that serves as the entrypoint to the chain.                                                                                               |
--| `chain_name`             | *str*                           |             | The name of the chain.                                                                                                                                       |
--| `publish`                | *bool*                          | `True`      | Whether to publish the chain as a published deployment (it is a draft deployment otherwise)                                                                  |
--| `promote`                | *bool*                          | `True`      | Whether to promote the chain to be the production deployment (this implies publishing as well).                                                              |
--| `only_generate_trusses`  | *bool*                          | `False`     | Used for debugging purposes. If set to True, only the underlying Truss models for the chainlets are generated in `/tmp/.chains_generated`.                   |
--| `remote`                 | *str*                           | `'baseten'` | name of a remote config in .trussrc. If not provided, it will be inquired.                                                                                   |
--| `environment`            | *str\|None*                     | `None`      | The name of an environment to promote deployment into.                                                                                                       |
--| `progress_bar`           | *Type[progress.Progress]\|None* | `None`      | Optional rich.progress.Progress if output is desired.                                                                                                        |
--| `include_git_info`       | *bool*                          | `False`     | Whether to attach git versioning info (sha, branch, tag) to deployments made from within a git repo. If set to True in .trussrc, it will always be attached. |
--| `disable_chain_download` | *bool*                          | `False`     | Disable downloading of pushed chain source code from the UI.                                                                                                 |
+-| Name                     | Type                            | Default   | Description                                                                                                                                                  |
+-|--------------------------|---------------------------------|-----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------|
+-| `entrypoint`             | *Type[ChainletT]*               |           | The chainlet class that serves as the entrypoint to the chain.                                                                                               |
+-| `chain_name`             | *str*                           |           | The name of the chain.                                                                                                                                       |
+-| `publish`                | *bool*                          | `True`    | Whether to publish the chain as a published deployment (it is a draft deployment otherwise)                                                                  |
+-| `promote`                | *bool*                          | `True`    | Whether to promote the chain to be the production deployment (this implies publishing as well).                                                              |
+-| `only_generate_trusses`  | *bool*                          | `False`   | Used for debugging purposes. If set to True, only the underlying Truss models for the chainlets are generated in `/tmp/.chains_generated`.                   |
+-| `remote`                 | *str\|None*                     | `None`    | name of a remote config in .trussrc. Defaults to the remote set by the BASETEN_TRUSS_AUTH_\* environment variables if any, otherwise “baseten”.              |
+-| `environment`            | *str\|None*                     | `None`    | The name of an environment to promote deployment into.                                                                                                       |
+-| `progress_bar`           | *Type[progress.Progress]\|None* | `None`    | Optional rich.progress.Progress if output is desired.                                                                                                        |
+-| `include_git_info`       | *bool*                          | `False`   | Whether to attach git versioning info (sha, branch, tag) to deployments made from within a git repo. If set to True in .trussrc, it will always be attached. |
+-| `disable_chain_download` | *bool*                          | `False`   | Disable downloading of pushed chain source code from the UI.                                                                                                 |
 -
 -* **Returns:**
 -  A chain service handle to the deployed chain.
@@ -625,7 +625,7 @@
 +| `publish`               | *bool*                          | `True`      | Whether to publish the chain as a published deployment (it is a draft deployment otherwise)                                                                  |
 +| `promote`               | *bool*                          | `True`      | Whether to promote the chain to be the production deployment (this implies publishing as well).                                                              |
 +| `only_generate_trusses` | *bool*                          | `False`     | Used for debugging purposes. If set to True, only the underlying Truss models for the chainlets are generated in `/tmp/.chains_generated`.               |
-+| `remote`                | *str*                           | `'baseten'` | name of a remote config in .trussrc. If not provided, it will be inquired.                                                                                   |
++| `remote`                | *str\|None*                     | `None`      | Name of a remote config in `.trussrc`. Defaults to `baseten`, or to the remote defined by [environment variables](/reference/cli/truss/auth#environment-variables) when `BASETEN_TRUSS_AUTH_REMOTE_URL` is set. |
 +| `environment`           | *str\|None*                     | `None`      | The name of an environment to promote deployment into.                                                                                                       |
 +| `progress_bar`          | *Type[progress.Progress]\|None* | `None`      | Optional rich.progress.Progress if output is desired.                                                                                                        |
 +| `include_git_info`      | *bool*                          | `False`     | Whether to attach git versioning info (sha, branch, tag) to deployments made from within a git repo. If set to True in .trussrc, it will always be attached. |
