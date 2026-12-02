@@ -1,6 +1,6 @@
 [package]
 name = "baseten-performance-client"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2021"
 
 [lib]
