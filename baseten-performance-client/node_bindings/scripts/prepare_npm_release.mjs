@@ -15,7 +15,7 @@ const platformPackages = fs
     const packagePath = path.join(directory, "package.json")
     const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"))
     const binaryPath = path.join(directory, packageJson.main)
-    return { binaryPath, directory, packageJson }
+    return { binaryPath, packagePath, packageJson }
   })
 
 const preparedPackages = platformPackages.filter(({ binaryPath }) =>
@@ -51,6 +51,15 @@ const optionalDependencies = Object.fromEntries(
 
 if (Object.keys(optionalDependencies).length !== preparedPackages.length) {
   throw new Error("Platform package names must be unique")
+}
+
+if (!rootPackage.repository?.url) {
+  throw new Error("Root package is missing the repository URL required for npm provenance")
+}
+
+for (const { packagePath, packageJson } of preparedPackages) {
+  packageJson.repository = rootPackage.repository
+  fs.writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`)
 }
 
 rootPackage.optionalDependencies = optionalDependencies
