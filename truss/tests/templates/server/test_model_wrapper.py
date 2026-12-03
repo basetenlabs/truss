@@ -521,3 +521,138 @@ def _remove_model_load_sys_modules():
         del sys.modules["model.model"]
     if "model_wrapper" in sys.modules:
         del sys.modules["model_wrapper"]
+
+
+_CONCURRENCY_MODEL = """
+import asyncio
+import os
+
+
+class Model:
+    def __init__(self, **kwargs):
+        self._in_flight = 0
+        self._max_in_flight = 0
+
+    def load(self):
+        pass
+
+    async def _run(self, name):
+        self._in_flight += 1
+        if self._in_flight > self._max_in_flight:
+            self._max_in_flight = self._in_flight
+        with open(os.environ["TRUSS_TEST_MAX_IN_FLIGHT_PATH"], "w") as f:
+            f.write(str(self._max_in_flight))
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            self._in_flight -= 1
+        return name
+
+    async def predict(self, input):
+        return await self._run("predict")
+
+    async def chat_completions(self, input):
+        return await self._run("chat_completions")
+
+    async def completions(self, input):
+        return await self._run("completions")
+"""
+
+
+@pytest.mark.anyio
+async def test_openai_endpoints_share_predict_concurrency(
+    open_ai_container_fs, helpers, connected_request, tmp_path, monkeypatch
+):
+    app_path = open_ai_container_fs / "app"
+    max_in_flight_path = tmp_path / "max_in_flight.txt"
+    monkeypatch.setenv("TRUSS_TEST_MAX_IN_FLIGHT_PATH", str(max_in_flight_path))
+    with (
+        _clear_model_load_modules(),
+        helpers.sys_paths(app_path),
+        _change_directory(app_path),
+        helpers.file_content(app_path / "model" / "model.py", _CONCURRENCY_MODEL),
+    ):
+        model_wrapper_module = importlib.import_module("model_wrapper")
+        model_wrapper_class = getattr(model_wrapper_module, "ModelWrapper")
+        config = yaml.safe_load((app_path / "config.yaml").read_text())
+        config.setdefault("runtime", {})["predict_concurrency"] = 1
+
+        model_wrapper = model_wrapper_class(config, sdk_trace.NoOpTracer())
+        model_wrapper.load()
+
+        results = await asyncio.gather(
+            model_wrapper.predict({}, connected_request),
+            model_wrapper.chat_completions({}, connected_request),
+            model_wrapper.chat_completions({}, connected_request),
+            model_wrapper.completions({}, connected_request),
+        )
+
+    assert sorted(results) == [
+        "chat_completions",
+        "chat_completions",
+        "completions",
+        "predict",
+    ]
+    assert int(max_in_flight_path.read_text()) == 1
+
+
+_STREAMING_CONCURRENCY_MODEL = """
+import asyncio
+
+
+class Model:
+    def __init__(self, **kwargs):
+        pass
+
+    def load(self):
+        pass
+
+    async def predict(self, input):
+        return "predict"
+
+    async def chat_completions(self, input):
+        yield b"first"
+        await asyncio.sleep(0.1)
+        yield b"second"
+"""
+
+
+@pytest.mark.anyio
+async def test_openai_streaming_endpoint_releases_permit_after_stream(
+    open_ai_container_fs, helpers
+):
+    app_path = open_ai_container_fs / "app"
+    streaming_request = MagicMock(spec=Request)
+    streaming_request.is_disconnected = AsyncMock(return_value=False)
+    streaming_request.headers = {}
+    with (
+        _clear_model_load_modules(),
+        helpers.sys_paths(app_path),
+        _change_directory(app_path),
+        helpers.file_content(
+            app_path / "model" / "model.py", _STREAMING_CONCURRENCY_MODEL
+        ),
+    ):
+        model_wrapper_module = importlib.import_module("model_wrapper")
+        model_wrapper_class = getattr(model_wrapper_module, "ModelWrapper")
+        config = yaml.safe_load((app_path / "config.yaml").read_text())
+        config.setdefault("runtime", {})["predict_concurrency"] = 1
+
+        model_wrapper = model_wrapper_class(config, sdk_trace.NoOpTracer())
+        model_wrapper.load()
+
+        assert model_wrapper._predict_semaphore.value == 1
+
+        consumer = await model_wrapper.chat_completions({}, streaming_request)
+        assert await consumer.__anext__() == b"first"
+        # The permit is held while the stream is still producing.
+        assert model_wrapper._predict_semaphore.value == 0
+
+        assert [chunk async for chunk in consumer] == [b"second"]
+
+        # The permit is released once the stream has been produced.
+        for _ in range(50):
+            if model_wrapper._predict_semaphore.value == 1:
+                break
+            await asyncio.sleep(0.01)
+        assert model_wrapper._predict_semaphore.value == 1
