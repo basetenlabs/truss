@@ -6,6 +6,8 @@ All participation with Truss falls under our [code of conduct](CODE_OF_CONDUCT.m
 
 We only accept contributions from users of Truss (in practice, Baseten users) whose changes come from their own use of the project. Given the cost of review and maintenance, we don't accept unsolicited contributions from non-users, such as changes found by scanning the codebase with AI or other tools. We may ask how you use Truss and close pull requests that don't meet this policy.
 
+Report security issues through our [vulnerability disclosure policy](https://www.baseten.co/security/vdp/), not GitHub issues or pull requests.
+
 ## Local development
 
 To get started contributing to the library, all you have to do is clone this repository!
