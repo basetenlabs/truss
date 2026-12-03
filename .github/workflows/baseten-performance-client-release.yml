@@ -27,7 +27,27 @@ jobs:
     uses: ./.github/workflows/build-maturin.yml
     with:
       folder: baseten-performance-client/python_bindings
-      publish_pypi: ${{ github.event_name == 'workflow_dispatch' && fromJSON(github.event.inputs.publish_pypi) || startsWith(github.ref, 'refs/tags/') }}
     secrets:
-      PYPI_TOKEN: ${{ secrets.BASETEN_PERFORMANCE_CLIENT_PYPI_API_TOKEN }}
       PERF_CLIENT_STAGING_ADDRESS: ${{ secrets.PERF_CLIENT_STAGING_ADDRESS }}
+
+  publish-pypi:
+    name: Publish baseten-performance-client to PyPI
+    needs: build-package
+    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi) }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/baseten-performance-client/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          skip-existing: true
