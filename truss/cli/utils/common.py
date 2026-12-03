@@ -246,7 +246,7 @@ def print_deployment_links(
 
 
 def is_human_log_level(ctx: click.Context) -> bool:
-    return get_required_option(ctx, "log") != _HUMANFRIENDLY_LOG_LEVEL
+    return get_required_option(ctx, "log") == _HUMANFRIENDLY_LOG_LEVEL
 
 
 def _normalize_iso_timestamp(iso_timestamp: str) -> str:

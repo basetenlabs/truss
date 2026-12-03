@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
 import rich.console
 import rich.table
 from click.testing import CliRunner
@@ -533,6 +534,28 @@ def test_chains_push_watch_no_sleep_without_watch_fails():
         result.exception
         and "--watch-no-sleep requires --watch" in str(result.exception.__context__)
     )
+
+
+@pytest.mark.parametrize(
+    "log_flags,show_stack_trace", [([], False), (["--log", "DEBUG"], True)]
+)
+@pytest.mark.parametrize(
+    "command", [["watch", "test_chain.py"], ["push", "test_chain.py", "--watch"]]
+)
+def test_chains_watch_stack_trace_follows_log_level(
+    command, log_flags, show_stack_trace
+):
+    runner = CliRunner(env={"TRUSS_NO_UPDATE_CHECK": "1"})
+    mock_watch = Mock()
+
+    with _patch_chains_push_watch_flow(mock_watch):
+        result = runner.invoke(
+            truss_cli, ["chains", *command, "--remote", "test_remote", *log_flags]
+        )
+
+    assert result.exit_code == 0, result.output
+    mock_watch.assert_called_once()
+    assert mock_watch.call_args.kwargs["show_stack_trace"] is show_stack_trace
 
 
 def test_chains_watch_defaults_to_no_sleep():
