@@ -436,6 +436,43 @@ const client = new PerformanceClient(
 );
 ```
 
+#### Short-lived Tokens
+
+Short-lived credentials, such as Baseten access tokens obtained through workload identity
+federation, can expire while a long-running client is still in use. Instead of an API key, pass
+`credentials`: an object shaped like `Credentials` from `@basetenlabs/client`, such as
+`WorkloadIdentityCredentials`. Its `accessToken(options)` is called on the main thread before
+every HTTP attempt, and the resolved `token` is sent as `Authorization: Bearer <token>`. The SDK's
+credentials cache the token and refresh it before it expires. This package does not depend on the
+SDK; any object with the same method works.
+
+- A `401` is returned as is, without retrying: on a model endpoint it can come from the model
+  itself. When Baseten refused the token, the next request passes it as `refusedToken` so the
+  credentials replace it.
+- If `accessToken` throws, rejects or resolves without a string `token`, the call rejects without
+  sending the request.
+- `credentials` cannot be combined with `apiKey`, and the API key environment variables are not
+  read. A per-call `primaryApiKeyOverride` still takes precedence.
+- `Endpoint` health checks in an `EndpointPool` keep using each endpoint's own API key.
+
+```javascript
+const { WorkloadIdentityCredentials } = require('@basetenlabs/client');
+const { PerformanceClient } = require('@basetenlabs/performance-client');
+
+const client = new PerformanceClient(
+  "https://model-yqv4yjjq.api.baseten.co/environments/production/sync",
+  undefined, // apiKey
+  undefined, // httpVersion
+  undefined, // clientWrapper
+  undefined, // proxy
+  undefined, // endpointPool
+  new WorkloadIdentityCredentials({
+    identityTokenFile: "/var/run/secrets/tokens/baseten",
+    trustRuleId: "my-trust-rule-id",
+  }),
+);
+```
+
 ## API Reference
 
 ### Constructors
@@ -443,7 +480,7 @@ const client = new PerformanceClient(
 #### PerformanceClient
 
 ```javascript
-new PerformanceClient(baseUrl, apiKey?, httpVersion?, clientWrapper?, proxy?)
+new PerformanceClient(baseUrl, apiKey?, httpVersion?, clientWrapper?, proxy?, endpointPool?, credentials?)
 ```
 
 - `baseUrl` (string): The base URL for the API endpoint
@@ -451,11 +488,13 @@ new PerformanceClient(baseUrl, apiKey?, httpVersion?, clientWrapper?, proxy?)
 - `httpVersion` (number, optional): HTTP version to use (1 for HTTP/1.1, 2 for HTTP/2). Default: 2
 - `clientWrapper` (HttpClientWrapper, optional): Custom HTTP client wrapper for advanced configuration
 - `proxy` (string, optional): Proxy URL to route all HTTP requests through (e.g., "http://proxy:8080")
+- `endpointPool` (EndpointPool, optional): Weighted endpoint routing with background health checks
+- `credentials` (object, optional): Has `accessToken(options)` resolving to `{ token }`, like `WorkloadIdentityCredentials` from `@basetenlabs/client`, for short-lived tokens. Cannot be combined with `apiKey`. See [Short-lived Tokens](#short-lived-tokens)
 
 #### RequestProcessingPreference
 
 ```javascript
-new RequestProcessingPreference(maxConcurrentRequests?, batchSize?, timeoutS?, maxCharsPerRequest?, pinInitialEndpointOnce?, hedgeDelay?, totalTimeoutS?, hedgeBudgetPct?, retryBudgetPct?, maxRetries?, initialBackoffMs?, cancelToken?, primaryApiKeyOverride?, extraHeaders?, nonRetryableStatusCodes?, traceContext?, sendBatchKey?)
+new RequestProcessingPreference(maxConcurrentRequests?, batchSize?, timeoutS?, maxCharsPerRequest?, pinInitialEndpointOnce?, hedgeDelay?, totalTimeoutS?, hedgeBudgetPct?, retryBudgetPct?, maxRetries?, initialBackoffMs?, cancelToken?, primaryApiKeyOverride?, extraHeaders?, nonRetryableStatusCodes?, traceContext?, sendBatchKey?, compression?)
 ```
 
 - `maxConcurrentRequests` (number, optional): Maximum number of parallel requests (default: 256)
@@ -475,6 +514,8 @@ new RequestProcessingPreference(maxConcurrentRequests?, batchSize?, timeoutS?, m
 - `nonRetryableStatusCodes` (number[], optional): Status codes that should not be retried even if the default policy would retry them
 - `traceContext` (TraceContext, optional): W3C trace context to forward to the model
 - `sendBatchKey` (boolean, optional): Send the call's request ID as `x-baseten-batch-key` on every request, so a deployment running active-active across clusters serves the whole call from one cluster (default: false). Cannot be combined with `x-baseten-batch-key` in `extraHeaders`. Also settable as `preference.sendBatchKey = true`
+- `compression` (string, optional): Compress request bodies. Supported: `"zstd"` (`Content-Encoding: zstd`) or `"br"`/`"brotli"` (`Content-Encoding: br`); `null`/`undefined` disables it (default: undefined). Cannot be combined with a `Content-Encoding` entry in `extraHeaders`. Also settable as `preference.compression = "zstd"`
+- `requestBodyFormat` (string, optional) defaults to `"json"`. Set `preference.requestBodyFormat = "msgpack"` for an endpoint that accepts MessagePack request bodies. The client sets `Content-Type: application/msgpack` and handles response negotiation separately.
 
 ### Methods
 

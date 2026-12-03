@@ -5,16 +5,19 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from baseten_performance_client import PerformanceClient
+from baseten_performance_client import PerformanceClient, RequestProcessingPreference
 
 
 class _EchoHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        content_type = self.headers["Content-Type"]
         out = json.dumps(
             {
-                "raw": body.decode(),
-                "content_type": self.headers["Content-Type"],
+                "raw": body.hex()
+                if content_type == "application/msgpack"
+                else body.decode(),
+                "content_type": content_type,
                 "accept": self.headers["Accept"],
             }
         ).encode()
@@ -86,3 +89,25 @@ def test_batch_post_raw_bytes_response(client):
 @pytest.mark.anyio
 async def test_async_batch_post_raw_bytes_response(client):
     _check_raw(await client.async_batch_post("/echo", PAYLOADS, raw_bytes=True))
+
+
+@pytest.mark.anyio
+async def test_batch_post_transcodes_json_bytes_to_messagepack(client):
+    preference = RequestProcessingPreference(request_body_format="msgpack")
+    batch = client.async_batch_post_as_completed(
+        "/echo", [b' {"x": 1} '], preference, raw_bytes=True
+    )
+    result = [json.loads(item.data) async for item in batch]
+    assert result == [
+        {
+            "raw": "81a17801",
+            "content_type": "application/msgpack",
+            "accept": "application/json",
+        }
+    ]
+
+    with pytest.raises(ValueError, match="unsupported request body format"):
+        preference.request_body_format = "yaml"
+    assert preference.request_body_format == "msgpack"
+    preference.request_body_format = None
+    assert preference.request_body_format == "json"

@@ -1,12 +1,13 @@
 [package]
 name = "baseten-performance-client"
-version = "0.1.20"
+version = "0.1.23"
 edition = "2021"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
+async-trait = "0.1"
 baseten_performance_client_core = { path = "../core", default-features = false, features = ["rustls"] }
 napi = { version = "2.16", features = ["napi4", "serde-json","tokio_rt"] }
 napi-derive = "2.16"

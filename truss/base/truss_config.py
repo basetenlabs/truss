@@ -1011,6 +1011,11 @@ class EgressRestrictions(custom_types.ConfigModel):
         return [_validate_fqdn(entry) for entry in v]
 
 
+class GpuSnapshot(custom_types.ConfigModel):
+    enabled: pydantic.StrictBool = False
+    disable_restore: pydantic.StrictBool = False
+
+
 class Runtime(custom_types.ConfigModel):
     """Runtime settings for your model instance."""
 
@@ -1040,6 +1045,9 @@ class Runtime(custom_types.ConfigModel):
     health_checks: HealthChecks = pydantic.Field(
         default_factory=HealthChecks,
         description="Custom health check configuration for your deployments.",
+    )
+    gpu_snapshot: Optional[GpuSnapshot] = pydantic.Field(
+        default=None, description="GPU snapshot settings for this deployment."
     )
 
     oidc: OIDC = pydantic.Field(

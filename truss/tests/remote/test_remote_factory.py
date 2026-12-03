@@ -580,3 +580,13 @@ def test_half_configured_workload_identity_raises(trussrc, monkeypatch):
     monkeypatch.setenv("BASETEN_WORKLOAD_IDENTITY_TRUST_RULE_ID", "rule-1")
     with pytest.raises(ValueError, match="BASETEN_WORKLOAD_IDENTITY_TOKEN_FILE"):
         RemoteFactory.create("baseten")
+
+
+def test_default_remote_name_is_the_env_remote_when_set(trussrc, env_remote):
+    trussrc.write_text(SAMPLE_TRUSSRC)
+    assert RemoteFactory.default_remote_name() == rf_module.ENV_REMOTE_NAME
+
+
+def test_default_remote_name_is_baseten_without_the_env_remote(trussrc):
+    trussrc.write_text(SAMPLE_TRUSSRC)
+    assert RemoteFactory.default_remote_name() == "baseten"

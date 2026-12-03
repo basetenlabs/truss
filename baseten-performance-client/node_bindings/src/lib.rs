@@ -1,20 +1,27 @@
 #![allow(clippy::too_many_arguments)]
 
 use baseten_performance_client_core::{
-  CancellationToken as CoreCancellationToken, ClientError, CoreClassificationResponse,
-  CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse, CoreRerankResponse, Endpoint as CoreEndpoint,
-  EndpointConfig as CoreEndpointConfig, EndpointPool as CoreEndpointPool, EndpointPoolConfig,
-  HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore,
-  RequestProcessingPreference as RustRequestProcessingPreference, DEFAULT_BATCH_SIZE,
-  DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S, DEFAULT_TIMEOUT_IS_NO_VOTE,
-  HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
+  BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
+  CoreClassificationResponse, CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse,
+  CoreRerankResponse, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
+  EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
+  PerformanceClientCore, RequestBodyFormat, RequestCompression,
+  RequestProcessingPreference as RustRequestProcessingPreference, TokenProvider,
+  DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
+  DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
 };
 
-use napi_derive::napi;
+use async_trait::async_trait;
+use futures::stream::{self, AbortHandle, Abortable, StreamExt, TryStreamExt};
+use napi::bindgen_prelude::Promise;
+use napi::threadsafe_function::{ErrorStrategy, ThreadSafeCallContext, ThreadsafeFunction};
+use napi::{CallContext, Env, JsFunction, JsObject, JsSymbol};
+use napi_derive::{js_function, napi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 // Use constants from core crate - no more hardcoded values!
 
@@ -44,6 +51,84 @@ fn convert_core_error_to_napi_error(error: ClientError) -> napi::Error {
       format!("Remote timeout: {}", msg),
     ),
     ClientError::Cancellation(msg) => napi::Error::new(napi::Status::GenericFailure, msg),
+  }
+}
+
+// Wraps `credentials`, any object shaped like the baseten SDK's `Credentials`, without
+// depending on the SDK. A throw or rejection must come back as data: napi aborts the
+// process when a threadsafe function's JS callback throws.
+const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
+  // String(err) throws for values such as Object.create(null).
+  const describe = (err) => {
+    try {
+      return String(err)
+    } catch {
+      return Object.prototype.toString.call(err)
+    }
+  }
+  if (typeof credentials?.accessToken !== 'function') {
+    throw new TypeError('credentials must have an accessToken(options) method, like WorkloadIdentityCredentials from @basetenlabs/client')
+  }
+  return (refusedToken) => {
+    try {
+      const options = refusedToken === undefined ? {} : { refusedToken }
+      return Promise.resolve(credentials.accessToken(options)).then(
+        (accessToken) => typeof accessToken?.token === 'string'
+          ? { token: accessToken.token }
+          : { error: `credentials.accessToken must resolve to { token: string }, got ${typeof accessToken?.token}` },
+        (err) => ({ error: `credentials.accessToken rejected: ${describe(err)}` }),
+      )
+    } catch (err) {
+      return Promise.resolve({ error: `credentials.accessToken threw: ${describe(err)}` })
+    }
+  }
+}"#;
+
+/// Asks JS `credentials.accessToken()` on the main thread for the bearer token of each request.
+struct JsCredentials {
+  settled_access_token: ThreadsafeFunction<Option<String>, ErrorStrategy::Fatal>,
+}
+
+impl JsCredentials {
+  fn new(env: &Env, credentials: JsObject) -> napi::Result<Self> {
+    let settle: JsFunction = env.run_script(SETTLE_CREDENTIALS_JS)?;
+    let settled: JsFunction = settle.call(None, &[credentials])?.try_into()?;
+    let mut settled_access_token =
+      settled.create_threadsafe_function(0, |ctx: ThreadSafeCallContext<Option<String>>| {
+        let refused_token = match ctx.value {
+          Some(token) => ctx.env.create_string(&token)?.into_unknown(),
+          None => ctx.env.get_undefined()?.into_unknown(),
+        };
+        Ok(vec![refused_token])
+      })?;
+    // The credentials alone must not keep the Node.js process alive.
+    settled_access_token.unref(env)?;
+    Ok(Self {
+      settled_access_token,
+    })
+  }
+}
+
+#[async_trait]
+impl TokenProvider for JsCredentials {
+  async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
+    let outcome: Promise<JsonValue> = self
+      .settled_access_token
+      .call_async(refused_token)
+      .await
+      .map_err(|err| ClientError::Network(format!("credentials.accessToken call failed: {err}")))?;
+    let outcome = outcome
+      .await
+      .map_err(|err| ClientError::Network(format!("credentials.accessToken call failed: {err}")))?;
+    match (outcome.get("token"), outcome.get("error")) {
+      (Some(JsonValue::String(token)), _) => Ok(token.clone()),
+      (_, Some(JsonValue::String(error))) => {
+        Err(ClientError::Network(format!("credentials failed: {error}")))
+      }
+      _ => Err(ClientError::Network(format!(
+        "unexpected credentials.accessToken outcome: {outcome}"
+      ))),
+    }
   }
 }
 
@@ -190,6 +275,73 @@ pub struct BatchPostResponse {
 }
 
 /// User-facing configuration for request processing with budget percentages.
+/// One completed request. Duration is measured in seconds.
+#[napi(object)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchPostItem {
+  pub index: u32,
+  pub data: JsonValue,
+  pub response_headers: HashMap<String, String>,
+  pub duration: f64,
+}
+
+struct BatchPostIterator {
+  stream: Arc<Mutex<Option<BatchPostStream>>>,
+  abort: AbortHandle,
+}
+
+impl Drop for BatchPostIterator {
+  fn drop(&mut self) {
+    self.abort.abort();
+  }
+}
+
+#[js_function(0)]
+fn batch_post_iterator_self(ctx: CallContext) -> napi::Result<JsObject> {
+  ctx.this()
+}
+
+#[js_function(0)]
+fn batch_post_iterator_next(ctx: CallContext) -> napi::Result<JsObject> {
+  let iterator = ctx.this::<JsObject>()?;
+  let stream = Arc::clone(&ctx.env.unwrap::<BatchPostIterator>(&iterator)?.stream);
+  ctx.env.spawn_future(async move {
+    let mut slot = stream.lock().await;
+    let Some(mut batch) = slot.take() else {
+      return Ok(serde_json::json!({ "done": true }));
+    };
+    let Some(item) = batch.next().await else {
+      return Ok(serde_json::json!({ "done": true }));
+    };
+    let item = item.map_err(convert_core_error_to_napi_error)?;
+    let data = serde_json::to_value(item.data)
+      .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
+    let response = BatchPostItem {
+      index: item.index as u32,
+      data,
+      response_headers: item.response_headers,
+      duration: item.duration.as_secs_f64(),
+    };
+    let value = serde_json::to_value(response)
+      .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
+    *slot = Some(batch);
+    Ok(serde_json::json!({ "done": false, "value": value }))
+  })
+}
+
+#[js_function(0)]
+fn batch_post_iterator_return(ctx: CallContext) -> napi::Result<JsObject> {
+  let iterator = ctx.this::<JsObject>()?;
+  let iterator = ctx.env.unwrap::<BatchPostIterator>(&iterator)?;
+  iterator.abort.abort();
+  let stream = Arc::clone(&iterator.stream);
+  ctx.env.spawn_future(async move {
+    stream.lock().await.take();
+    Ok(serde_json::json!({ "done": true }))
+  })
+}
+
 /// CancellationToken for cancelling async operations
 #[napi]
 pub struct CancellationToken {
@@ -227,6 +379,26 @@ pub struct TraceContext {
   pub tracestate: Option<String>,
 }
 
+fn parse_compression(value: Option<String>) -> napi::Result<Option<RequestCompression>> {
+  match value {
+    None => Ok(None),
+    Some(name) => RequestCompression::parse(&name).map(Some).ok_or_else(|| {
+      napi::Error::from_reason(format!(
+        "unsupported compression '{name}'; supported values: 'zstd', 'br'"
+      ))
+    }),
+  }
+}
+
+fn parse_request_body_format(value: Option<&str>) -> napi::Result<RequestBodyFormat> {
+  let value = value.unwrap_or("json");
+  RequestBodyFormat::parse(value).ok_or_else(|| {
+    create_napi_error(&format!(
+      "unsupported request body format '{value}'; supported values: 'json', 'msgpack'"
+    ))
+  })
+}
+
 /// Provides sensible defaults and getters for all properties.
 #[napi]
 pub struct RequestProcessingPreference {
@@ -255,7 +427,9 @@ impl RequestProcessingPreference {
     non_retryable_status_codes: Option<Vec<u16>>,
     trace_context: Option<TraceContext>,
     send_batch_key: Option<bool>,
-  ) -> Self {
+    compression: Option<String>,
+    request_body_format: Option<String>,
+  ) -> napi::Result<Self> {
     let non_retryable_status_codes: Option<HashSet<u16>> =
       non_retryable_status_codes.map(|codes| codes.into_iter().collect());
     let inner = RustRequestProcessingPreference {
@@ -279,12 +453,14 @@ impl RequestProcessingPreference {
         tracestate: context.tracestate,
       }),
       send_batch_key,
+      compression: parse_compression(compression)?,
+      request_body_format: Some(parse_request_body_format(request_body_format.as_deref())?),
     };
 
     // Apply defaults using the same method as Rust core
     let complete = inner.with_defaults();
 
-    RequestProcessingPreference { complete }
+    Ok(RequestProcessingPreference { complete })
   }
 
   #[napi(setter)]
@@ -349,6 +525,33 @@ impl RequestProcessingPreference {
   #[napi(getter)]
   pub fn send_batch_key(&self) -> bool {
     self.complete.send_batch_key.unwrap_or(false)
+  }
+
+  #[napi(setter)]
+  pub fn set_compression(&mut self, value: Option<String>) -> napi::Result<()> {
+    self.complete.compression = parse_compression(value)?;
+    Ok(())
+  }
+
+  #[napi(getter)]
+  pub fn compression(&self) -> Option<String> {
+    self.complete.compression.map(|c| c.as_str().to_string())
+  }
+
+  #[napi(setter)]
+  pub fn set_request_body_format(&mut self, value: Option<String>) -> napi::Result<()> {
+    self.complete.request_body_format = Some(parse_request_body_format(value.as_deref())?);
+    Ok(())
+  }
+
+  #[napi(getter)]
+  pub fn request_body_format(&self) -> String {
+    self
+      .complete
+      .request_body_format
+      .unwrap_or_default()
+      .as_str()
+      .to_owned()
   }
 
   #[napi(getter)]
@@ -506,24 +709,44 @@ pub struct PerformanceClient {
 impl PerformanceClient {
   #[napi(constructor)]
   pub fn new(
+    env: Env,
     base_url: String,
     api_key: Option<String>,
     http_version: Option<u8>,
     client_wrapper: Option<&HttpClientWrapper>,
     proxy: Option<String>,
     endpoint_pool: Option<&EndpointPool>,
+    #[napi(
+      ts_arg_type = "{ accessToken(options: { signal?: AbortSignal; refusedToken?: string }): Promise<{ token: string }> }"
+    )]
+    credentials: Option<JsObject>,
   ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
     let wrapper = client_wrapper.map(|c| Arc::clone(&c.inner));
     let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-    let core_client = PerformanceClientCore::new(
-      base_url,
-      api_key,
-      http_version,
-      wrapper,
-      proxy,
-      endpoint_pool,
-    )
+    let core_client = match credentials {
+      Some(_) if api_key.is_some() => {
+        return Err(create_napi_error(
+          "pass either apiKey or credentials, not both",
+        ));
+      }
+      Some(credentials) => PerformanceClientCore::new_with_token_provider(
+        base_url,
+        Arc::new(JsCredentials::new(&env, credentials)?),
+        http_version,
+        wrapper,
+        proxy,
+        endpoint_pool,
+      ),
+      None => PerformanceClientCore::new(
+        base_url,
+        api_key,
+        http_version,
+        wrapper,
+        proxy,
+        endpoint_pool,
+      ),
+    }
     .map_err(convert_core_error_to_napi_error)?;
 
     Ok(Self { core_client })
@@ -674,6 +897,57 @@ impl PerformanceClient {
         None,
       )
       .await
+  }
+
+  /// Yield one response at a time in completion order.
+  #[napi(ts_return_type = "AsyncIterableIterator<BatchPostItem>")]
+  pub fn batch_post_as_completed(
+    &self,
+    env: Env,
+    url_path: String,
+    payloads: Vec<JsonValue>,
+    preference: Option<&RequestProcessingPreference>,
+    method: Option<String>,
+  ) -> napi::Result<JsObject> {
+    if payloads.is_empty() {
+      return Err(create_napi_error("Payloads list cannot be empty"));
+    }
+    let client = self.core_client.clone();
+    let preference = preference.map(|p| p.complete.clone()).unwrap_or_default();
+    let method = baseten_performance_client_core::HttpMethod::from_optional_str(method.as_deref())
+      .map_err(|e| create_napi_error(&e))?;
+    let batch = stream::once(async move {
+      client.process_batch_post_as_completed(url_path, payloads, &preference, method, false)
+    })
+    .try_flatten();
+    let (abort, registration) = AbortHandle::new_pair();
+    let state = BatchPostIterator {
+      stream: Arc::new(Mutex::new(Some(
+        Abortable::new(batch, registration).boxed(),
+      ))),
+      abort,
+    };
+
+    let mut iterator = env.create_object()?;
+    let symbol = env
+      .get_global()?
+      .get_named_property::<JsFunction>("Symbol")?
+      .coerce_to_object()?;
+    let async_iterator = symbol.get_named_property::<JsSymbol>("asyncIterator")?;
+    iterator.set_property(
+      async_iterator,
+      env.create_function("asyncIterator", batch_post_iterator_self)?,
+    )?;
+    iterator.set_named_property(
+      "next",
+      env.create_function("next", batch_post_iterator_next)?,
+    )?;
+    iterator.set_named_property(
+      "return",
+      env.create_function("return", batch_post_iterator_return)?,
+    )?;
+    env.wrap(&mut iterator, state)?;
+    Ok(iterator)
   }
 
   // TODO: This JSON-compatible return type cannot preserve MessagePack binary, invalid UTF-8

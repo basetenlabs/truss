@@ -23,6 +23,7 @@ import keyring.backends.fail
 import keyring.backends.null
 import keyring.errors
 
+from truss.base.constants import DEFAULT_REMOTE_NAME
 from truss.remote.baseten import BasetenRemote
 from truss.remote.baseten.auth import workload_identity_from_env
 from truss.remote.truss_remote import RemoteConfig, TrussRemote
@@ -153,6 +154,12 @@ class RemoteFactory:
         return list(filter(partial(is_not, DEFAULTSECT), config.keys()))
 
     @staticmethod
+    def default_remote_name() -> str:
+        """The remote for a caller that names none: the env-configured remote if
+        set, since it hides the trussrc, otherwise the trussrc's default section."""
+        return ENV_REMOTE_NAME if env_remote_config() else DEFAULT_REMOTE_NAME
+
+    @staticmethod
     def load_remote_config(
         remote_name: str, without_stored_credential: bool = False
     ) -> RemoteConfig:
@@ -163,8 +170,9 @@ class RemoteFactory:
         skips the keyring, for callers that authenticate another way.
         """
         if env_config := env_remote_config():
-            # Only `get_available_config_names` hands out ENV_REMOTE_NAME, so
-            # any other name was typed as `--remote` and cannot be honored.
+            # Only `get_available_config_names` and `default_remote_name` hand out
+            # ENV_REMOTE_NAME, so any other name was chosen by the caller and
+            # cannot be honored.
             if remote_name != ENV_REMOTE_NAME:
                 raise ValueError(
                     f"Cannot use remote {remote_name!r}: {REMOTE_URL_ENV} and "

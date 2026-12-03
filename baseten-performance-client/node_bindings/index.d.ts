@@ -29,14 +29,24 @@ export declare class EndpointPool {
 }
 
 export declare class PerformanceClient {
-  constructor(baseUrl: string, apiKey?: string | undefined | null, httpVersion?: number | undefined | null, clientWrapper?: HttpClientWrapper | undefined | null, proxy?: string | undefined | null, endpointPool?: EndpointPool | undefined | null)
+  constructor(baseUrl: string, apiKey?: string | undefined | null, httpVersion?: number | undefined | null, clientWrapper?: HttpClientWrapper | undefined | null, proxy?: string | undefined | null, endpointPool?: EndpointPool | undefined | null, credentials?: { accessToken(options: { signal?: AbortSignal; refusedToken?: string }): Promise<{ token: string }> })
   getClientWrapper(): HttpClientWrapper
   embed(input: Array<string>, model: string, encodingFormat?: string | undefined | null, dimensions?: number | undefined | null, user?: string | undefined | null, preference?: RequestProcessingPreference | undefined | null): Promise<any>
   rerank(query: string, texts: Array<string>, rawScores?: boolean | undefined | null, model?: string | undefined | null, returnText?: boolean | undefined | null, truncate?: boolean | undefined | null, truncationDirection?: string | undefined | null, preference?: RequestProcessingPreference | undefined | null): Promise<any>
   classify(inputs: Array<string>, model?: string | undefined | null, rawScores?: boolean | undefined | null, truncate?: boolean | undefined | null, truncationDirection?: string | undefined | null, preference?: RequestProcessingPreference | undefined | null): Promise<any>
   /** POST independent state/questions requests to /v1/systemone; ordered responses are in data. */
   batchSystemOne(requests: Array<Record<string, JsonValue>>, preference?: RequestProcessingPreference | undefined | null): Promise<any>
+  /** Yield one response at a time in completion order. */
+  batchPostAsCompleted(urlPath: string, payloads: Array<JsonValue>, preference?: RequestProcessingPreference | undefined | null, method?: string | undefined | null): AsyncIterableIterator<BatchPostItem>
   batchPost(urlPath: string, payloads: Array<JsonValue>, preference?: RequestProcessingPreference | undefined | null, method?: string | undefined | null): Promise<any>
+}
+
+/** A completed request and its original input index. Duration is measured in seconds. */
+export interface BatchPostItem {
+  index: number
+  data: JsonValue
+  responseHeaders: Record<string, string>
+  duration: number
 }
 
 /** Explicit caller-owned W3C context. */
@@ -47,7 +57,7 @@ export interface TraceContext {
 
 /** Provides sensible defaults and getters for all properties. */
 export declare class RequestProcessingPreference {
-  constructor(maxConcurrentRequests?: number | undefined | null, batchSize?: number | undefined | null, timeoutS?: number | undefined | null, maxCharsPerRequest?: number | undefined | null, pinInitialEndpointOnce?: boolean | undefined | null, hedgeDelay?: number | undefined | null, totalTimeoutS?: number | undefined | null, hedgeBudgetPct?: number | undefined | null, retryBudgetPct?: number | undefined | null, maxRetries?: number | undefined | null, initialBackoffMs?: number | undefined | null, cancelToken?: CancellationToken | undefined | null, primaryApiKeyOverride?: string | undefined | null, extraHeaders?: Record<string, string> | undefined | null, nonRetryableStatusCodes?: Array<number> | undefined | null, traceContext?: TraceContext | undefined | null, sendBatchKey?: boolean | undefined | null)
+  constructor(maxConcurrentRequests?: number | undefined | null, batchSize?: number | undefined | null, timeoutS?: number | undefined | null, maxCharsPerRequest?: number | undefined | null, pinInitialEndpointOnce?: boolean | undefined | null, hedgeDelay?: number | undefined | null, totalTimeoutS?: number | undefined | null, hedgeBudgetPct?: number | undefined | null, retryBudgetPct?: number | undefined | null, maxRetries?: number | undefined | null, initialBackoffMs?: number | undefined | null, cancelToken?: CancellationToken | undefined | null, primaryApiKeyOverride?: string | undefined | null, extraHeaders?: Record<string, string> | undefined | null, nonRetryableStatusCodes?: Array<number> | undefined | null, traceContext?: TraceContext | undefined | null, sendBatchKey?: boolean | undefined | null, compression?: string | undefined | null, requestBodyFormat?: string | undefined | null)
   set traceContext(context: TraceContext | undefined | null)
   get traceContext(): TraceContext | null
   get maxConcurrentRequests(): number
@@ -57,6 +67,10 @@ export declare class RequestProcessingPreference {
   get pinInitialEndpointOnce(): boolean
   set sendBatchKey(value: boolean)
   get sendBatchKey(): boolean
+  set compression(value: string | undefined | null)
+  get compression(): string | null
+  set requestBodyFormat(value: string | undefined | null)
+  get requestBodyFormat(): string
   get hedgeDelay(): number | null
   get totalTimeoutS(): number | null
   get hedgeBudgetPct(): number
