@@ -19,8 +19,8 @@ on:
         default: false
     secrets:
       PYPI_TOKEN:
-        description: "The PyPI token for publishing."
-        required: true # Still required if publish_pypi is true
+        description: "The PyPI token required when this workflow publishes to PyPI."
+        required: false
       PERF_CLIENT_STAGING_ADDRESS:
         description: "Staging address for the performance client."
         required: false
