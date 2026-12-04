@@ -547,7 +547,7 @@ impl RequestProcessingConfig {
         };
         let api_key_primary = match &credential {
             Credential::ApiKey(key) => key.clone(),
-            Credential::TokenProvider(_) | Credential::BatchToken { .. } => String::new(),
+            Credential::TokenProvider(_) => String::new(),
         };
 
         // Validate parameters

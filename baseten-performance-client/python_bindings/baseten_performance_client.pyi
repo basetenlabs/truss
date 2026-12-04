@@ -560,7 +560,7 @@ class PerformanceClient:
         client_wrapper: typing.Optional[HttpClientWrapper] = None,
         proxy: typing.Optional[builtins.str] = None,
         endpoint_pool: typing.Optional[EndpointPool] = None,
-        credentials: typing.Optional[typing.Any] = None,
+        token_provider: typing.Optional[typing.Callable[[], builtins.str]] = None,
     ) -> None:
         """
         Initialize the sync client with the API base URL and optional API key.
@@ -574,12 +574,10 @@ class PerformanceClient:
                 across multiple PerformanceClient instances.
             proxy: Optional proxy URL to route all HTTP requests through (e.g., "http://proxy:8080").
             endpoint_pool: Optional EndpointPool for weighted endpoint routing and background health checks.
-            credentials: Optional object shaped like `baseten.client.Credentials`, such as
-                `baseten.client.WorkloadIdentityCredentials`, for short-lived tokens. Its
-                `access_token(options)` runs synchronously once per call on the calling thread.
-                All subrequests, retries, and hedges in that call use its returned token.
-                The SDK credentials handle caching and refresh between calls. Cannot be combined with `api_key`, and environment variables
-                are not read.
+            token_provider: Synchronous function returning a nonempty bearer token string.
+                Called once per batch on the calling thread, including for async methods.
+                Requests, retries, and hedges share that token. A per-call API key override
+                skips the provider. Supply either api_key or token_provider.
 
         Example:
             >>> client = PerformanceClient(base_url="https://example.api.baseten.co/sync", api_key="your_key", http_version=1)
@@ -609,7 +607,7 @@ class PerformanceClient:
     @property
     def api_key(self) -> builtins.str:
         """
-        Returns the configured API key. Raises ValueError for a client created with `credentials`.
+        Returns the configured API key. Raises ValueError for a client created with `token_provider`.
 
         Example:
             >>> print(client.api_key)

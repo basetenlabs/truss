@@ -40,21 +40,12 @@ impl ProvidedToken {
 pub enum Credential {
     ApiKey(String),
     TokenProvider(Arc<ProvidedToken>),
-    /// A token resolved once at call entry, shared by every attempt in that call.
-    BatchToken {
-        token: Arc<str>,
-        refused_token: Arc<Mutex<Option<String>>>,
-    },
 }
 
 impl Credential {
     pub async fn token(&self) -> Result<Cow<'_, str>, ClientError> {
         match self {
             Credential::ApiKey(key) => Ok(Cow::Borrowed(key)),
-            Credential::BatchToken { token, .. } if token.is_empty() => Err(
-                ClientError::InvalidParameter("batch access token is missing".to_string()),
-            ),
-            Credential::BatchToken { token, .. } => Ok(Cow::Borrowed(token)),
             Credential::TokenProvider(provided) => {
                 let refused_token = provided.refused_token.lock().unwrap().take();
                 let token = provided.provider.token(refused_token).await?;
@@ -72,13 +63,10 @@ impl Credential {
     /// next request asks the provider for a new one. The request itself is not
     /// sent again, since a 401 is not retried.
     pub(crate) fn note_refusal(&self, status: StatusCode, headers: &HeaderMap, token: &str) {
-        let refused_token = match self {
-            Credential::ApiKey(_) => return,
-            Credential::TokenProvider(provided) => &provided.refused_token,
-            Credential::BatchToken { refused_token, .. } => refused_token.as_ref(),
-        };
-        if refused_by_baseten(status, headers) {
-            *refused_token.lock().unwrap() = Some(token.to_string());
+        if let Credential::TokenProvider(provided) = self {
+            if refused_by_baseten(status, headers) {
+                *provided.refused_token.lock().unwrap() = Some(token.to_string());
+            }
         }
     }
 }
@@ -102,7 +90,6 @@ impl fmt::Debug for Credential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Credential::ApiKey(_) => f.write_str("Credential::ApiKey(<redacted>)"),
-            Credential::BatchToken { .. } => f.write_str("Credential::BatchToken(<redacted>)"),
             Credential::TokenProvider(_) => f.write_str("Credential::TokenProvider"),
         }
     }

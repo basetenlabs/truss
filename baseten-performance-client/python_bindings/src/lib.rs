@@ -4,7 +4,7 @@ use baseten_performance_client_core::{
     BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
     CoreClassificationResponse, CoreClassificationResult, CoreEmbeddingVariant,
     CoreOpenAIEmbeddingData, CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse,
-    CoreRerankResult, Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
+    CoreRerankResult, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
     EndpointPool as CoreEndpointPool, EndpointPoolConfig, HeaderMap,
     HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore, RequestBodyFormat,
     RequestCompression, RequestProcessingPreference as RustRequestProcessingPreference,
@@ -21,7 +21,7 @@ use once_cell::sync::Lazy;
 use pyo3::exceptions::{PyStopAsyncIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict, PyType};
+use pyo3::types::{PyBytes, PyType};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -78,41 +78,6 @@ where
 
         // Run the actual future
         result = future => result,
-    }
-}
-
-/// Gets the bearer token of each call from Python `credentials`, any object shaped like
-/// `baseten.client.Credentials`: `access_token(options)` returning an object with a `token` str.
-/// Duck-typed so this package does not depend on the baseten SDK.
-const ASYNC_CREDENTIALS_MESSAGE: &str = "credentials.access_token must be synchronous; pass sync \
-     credentials, such as WorkloadIdentityCredentials rather than AsyncWorkloadIdentityCredentials";
-
-struct PyCredentials {
-    credentials: Py<PyAny>,
-    refused_token: Arc<std::sync::Mutex<Option<String>>>,
-}
-
-impl PyCredentials {
-    fn access_token(&self, py: Python<'_>) -> PyResult<String> {
-        // Mirrors baseten.client.AccessTokenOptions.
-        let fields = PyDict::new(py);
-        let refused_token = self.refused_token.lock().unwrap().take();
-        fields.set_item("refused_token", refused_token)?;
-        let options = py
-            .import("types")?
-            .getattr("SimpleNamespace")?
-            .call((), Some(&fields))?;
-        let access_token = self
-            .credentials
-            .call_method1(py, "access_token", (options,))?;
-        let access_token = access_token.bind(py);
-        if access_token.hasattr("__await__")? {
-            if access_token.hasattr("close")? {
-                access_token.call_method0("close")?;
-            }
-            return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
-        }
-        access_token.getattr("token")?.extract::<String>()
     }
 }
 
@@ -755,14 +720,6 @@ impl RequestProcessingPreference {
     }
 }
 
-fn rust_preference_from_py(
-    preference: Option<&RequestProcessingPreference>,
-) -> RustRequestProcessingPreference {
-    preference
-        .map(RequestProcessingPreference::to_rust_preference)
-        .unwrap_or_default()
-}
-
 fn parse_compression(value: Option<String>) -> PyResult<Option<RequestCompression>> {
     match value {
         None => Ok(None),
@@ -915,36 +872,31 @@ impl RequestProcessingPreference {
 #[pyclass]
 struct PerformanceClient {
     core_client: PerformanceClientCore,
-    credentials: Option<PyCredentials>,
+    token_provider: Option<Py<PyAny>>,
     runtime: Arc<Runtime>,
 }
 
 impl PerformanceClient {
-    fn client_for_call(
+    fn preference_for_call(
         &self,
         py: Python<'_>,
         preference: Option<&RequestProcessingPreference>,
-    ) -> PyResult<PerformanceClientCore> {
-        if let Some(credentials) = &self.credentials {
-            if preference
-                .and_then(|p| p.primary_api_key_override.as_ref())
-                .is_none()
-            {
-                let token = credentials.access_token(py).map_err(|err| {
-                    PyValueError::new_err(format!("credentials.access_token failed: {err}"))
-                })?;
+    ) -> PyResult<RustRequestProcessingPreference> {
+        let mut preference = preference
+            .map(RequestProcessingPreference::to_rust_preference)
+            .unwrap_or_default();
+        if preference.primary_api_key_override.is_none() {
+            if let Some(provider) = &self.token_provider {
+                let token = provider.call0(py)?.extract::<String>(py)?;
                 if token.is_empty() {
                     return Err(PyValueError::new_err(
-                        "token provider returned an empty token",
+                        "token_provider returned an empty token",
                     ));
                 }
-                return Ok(self.core_client.with_credential(Credential::BatchToken {
-                    token: token.into(),
-                    refused_token: Arc::clone(&credentials.refused_token),
-                }));
+                preference.primary_api_key_override = Some(token);
             }
         }
-        Ok(self.core_client.clone())
+        Ok(preference)
     }
 
     fn convert_core_error_to_py_err(err: ClientError) -> PyErr {
@@ -1042,7 +994,7 @@ fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> 
 #[pymethods]
 impl PerformanceClient {
     #[new]
-    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, credentials = None))]
+    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, token_provider = None))]
     fn new(
         py: Python<'_>,
         base_url: String,
@@ -1051,68 +1003,46 @@ impl PerformanceClient {
         client_wrapper: Option<HttpClientWrapper>,
         proxy: Option<String>,
         endpoint_pool: Option<&PyEndpointPool>,
-        credentials: Option<Py<PyAny>>,
+        token_provider: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let wrapper = client_wrapper.map(|w| w.inner);
         let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-        let core_client = match &credentials {
-            Some(_) if api_key.is_some() => {
+        let api_key = if let Some(provider) = &token_provider {
+            if api_key.is_some() {
                 return Err(PyValueError::new_err(
-                    "pass either api_key or credentials, not both",
+                    "pass either api_key or token_provider",
                 ));
             }
-            Some(credentials) => {
-                let access_token = credentials.bind(py).getattr("access_token");
-                let access_token = match access_token {
-                    Ok(method) if method.is_callable() => method,
-                    _ => {
-                        return Err(PyTypeError::new_err(
-                            "credentials must have an access_token(options) method, \
-                             like baseten.client.WorkloadIdentityCredentials",
-                        ));
-                    }
-                };
-                if py
-                    .import("inspect")?
-                    .call_method1("iscoroutinefunction", (access_token,))?
-                    .is_truthy()?
-                {
-                    return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
-                }
-                PerformanceClientCore::new_for_call_credentials(
-                    base_url,
-                    http_version,
-                    wrapper,
-                    proxy,
-                    endpoint_pool,
-                )
+            if !provider.bind(py).is_callable() {
+                return Err(PyTypeError::new_err("token_provider must be callable"));
             }
-            None => PerformanceClientCore::new(
-                base_url,
-                api_key,
-                http_version,
-                wrapper,
-                proxy,
-                endpoint_pool,
-            ),
-        }
+            // Skip the environment fallback. Each call supplies its own bearer token.
+            Some(String::new())
+        } else {
+            api_key
+        };
+        let core_client = PerformanceClientCore::new(
+            base_url,
+            api_key,
+            http_version,
+            wrapper,
+            proxy,
+            endpoint_pool,
+        )
         .map_err(Self::convert_core_error_to_py_err)?;
 
         Ok(PerformanceClient {
             core_client,
-            credentials: credentials.map(|credentials| PyCredentials {
-                credentials,
-                refused_token: Default::default(),
-            }),
+            token_provider,
             runtime: Arc::clone(&GLOBAL_RUNTIME),
         })
     }
 
     #[getter]
     fn api_key(&self) -> PyResult<String> {
-        if self.credentials.is_some() {
+        if self.token_provider.is_some() {
             return Err(PyValueError::new_err(
-                "this client authenticates with credentials and has no static api_key",
+                "this client uses token_provider and has no static api_key",
             ));
         }
         Ok(self.core_client.api_key.clone())
@@ -1171,11 +1101,11 @@ impl PerformanceClient {
             }
         }
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
         let rt: Arc<Runtime> = Arc::clone(&self.runtime);
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let result_from_async_task = py.allow_threads(move || {
             rt.block_on(run_with_ctrl_c(async move {
@@ -1254,10 +1184,10 @@ impl PerformanceClient {
             }
         }
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
             let (core_response, batch_durations, headers, core_total_time) = core_client
@@ -1305,12 +1235,12 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Texts list cannot be empty"));
         }
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
         let rt = Arc::clone(&self.runtime);
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let result_from_async_task = py.allow_threads(move || {
             rt.block_on(run_with_ctrl_c(async move {
@@ -1361,11 +1291,11 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Texts list cannot be empty"));
         }
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
             let (core_response, batch_durations, headers, core_total_time) = core_client
@@ -1413,12 +1343,12 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Inputs list cannot be empty"));
         }
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
         let rt = Arc::clone(&self.runtime);
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let result_from_async_task = py.allow_threads(move || {
             rt.block_on(run_with_ctrl_c(async move {
@@ -1465,11 +1395,11 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Inputs list cannot be empty"));
         }
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
             let (core_response, batch_durations, headers, core_total_time) = core_client
@@ -1552,11 +1482,11 @@ impl PerformanceClient {
 
         let payloads_json = collect_batch_payloads(py, payloads)?;
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
         let rt = Arc::clone(&self.runtime);
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         // Parse method parameter using core function
         let http_method =
@@ -1598,10 +1528,10 @@ impl PerformanceClient {
 
         let payloads_json = collect_batch_payloads(py, payloads)?;
 
-        let core_client = self.client_for_call(py, preference)?;
+        let core_client = self.core_client.clone();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         // Parse method parameter using core function
         let http_method =
@@ -1643,8 +1573,8 @@ impl PerformanceClient {
         }
 
         let payloads = collect_batch_payloads(py, payloads)?;
-        let client = self.client_for_call(py, preference)?;
-        let preference = rust_preference_from_py(preference);
+        let client = self.core_client.clone();
+        let preference = self.preference_for_call(py, preference)?;
         let method =
             baseten_performance_client_core::HttpMethod::from_optional_str(method.as_deref())
                 .map_err(PyValueError::new_err)?;

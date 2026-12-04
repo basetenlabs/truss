@@ -183,7 +183,7 @@ pub struct PerformanceClientCore {
     pub api_key: String,
 
     /// Supplies the bearer token instead of `api_key` when set
-    credential: Option<Credential>,
+    token_provider: Option<Arc<ProvidedToken>>,
 
     /// Base URL for the API endpoint
     ///
@@ -235,48 +235,18 @@ impl PerformanceClientCore {
         Self::build(
             base_url,
             String::new(),
-            Some(Credential::TokenProvider(Arc::new(ProvidedToken::new(
-                token_provider,
-            )))),
+            Some(token_provider),
             http_version,
             client_wrapper,
             proxy,
             endpoint_pool,
         )
-    }
-
-    /// Build a transport for callers that supply a credential on each call.
-    /// With no call credential, normal parameter validation rejects the empty key.
-    pub fn new_for_call_credentials(
-        base_url: String,
-        http_version: u8,
-        client_wrapper: Option<Arc<HttpClientWrapper>>,
-        proxy: Option<String>,
-        endpoint_pool: Option<Arc<EndpointPool>>,
-    ) -> Result<Self, ClientError> {
-        Self::build(
-            base_url,
-            String::new(),
-            None,
-            http_version,
-            client_wrapper,
-            proxy,
-            endpoint_pool,
-        )
-    }
-
-    /// Clone the shared transport with a credential scoped to this call.
-    pub fn with_credential(&self, credential: Credential) -> Self {
-        Self {
-            credential: Some(credential),
-            ..self.clone()
-        }
     }
 
     fn build(
         base_url: String,
         api_key: String,
-        credential: Option<Credential>,
+        token_provider: Option<Arc<dyn TokenProvider>>,
         http_version: u8,
         client_wrapper: Option<Arc<HttpClientWrapper>>,
         proxy: Option<String>,
@@ -305,7 +275,7 @@ impl PerformanceClientCore {
 
         let client = PerformanceClientCore {
             api_key,
-            credential,
+            token_provider: token_provider.map(|provider| Arc::new(ProvidedToken::new(provider))),
             base_url: base_url.into(),
             client_wrapper,
             endpoint_router,
@@ -316,9 +286,10 @@ impl PerformanceClientCore {
 
     /// The credential requests use unless a call overrides it.
     pub fn credential(&self) -> Credential {
-        self.credential
-            .clone()
-            .unwrap_or_else(|| Credential::ApiKey(self.api_key.clone()))
+        match &self.token_provider {
+            Some(provider) => Credential::TokenProvider(Arc::clone(provider)),
+            None => Credential::ApiKey(self.api_key.clone()),
+        }
     }
 
     pub fn get_api_key(api_key: Option<String>) -> Result<String, ClientError> {
