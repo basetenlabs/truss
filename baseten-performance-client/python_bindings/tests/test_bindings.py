@@ -1,6 +1,6 @@
 import asyncio
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from threading import Thread, get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -266,7 +266,7 @@ def test_get_wrapper_from_client_and_reuse():
     assert client2 is not None
 
 
-def _record_request_headers(run, rejected_tokens=(), **client_kwargs):
+def _record_request_headers(run, rejected_tokens=(), fail_first=False, **client_kwargs):
     """Runs run(client) against a local server and returns each request's headers.
 
     Bearer tokens in rejected_tokens get the 401 Baseten answers a refused token with.
@@ -281,6 +281,9 @@ def _record_request_headers(run, rejected_tokens=(), **client_kwargs):
             seen.append(dict(self.headers))
             self.rfile.read(int(self.headers["Content-Length"]))
             token = self.headers["authorization"][len("Bearer ") :]
+            if fail_first and len(seen) == 1:
+                self.send_error(503)
+                return
             if token in rejected_tokens:
                 self.send_response(401)
                 self.send_header(
@@ -351,29 +354,38 @@ class _Credentials:
     def __init__(self, *tokens):
         self._tokens = iter(tokens)
         self.options = []
+        self.threads = []
 
     def access_token(self, options):
         self.options.append(options)
+        self.threads.append(get_ident())
         return SimpleNamespace(token=next(self._tokens), expires_at=None)
 
 
-def test_credentials_supply_the_bearer_token_of_every_request():
-    credentials = _Credentials("token-1", "token-2", "token-3")
+def test_credentials_are_resolved_once_per_call_including_retries():
+    credentials = _Credentials("token-1", "token-2")
+    preference = RequestProcessingPreference(max_concurrent_requests=1, max_retries=1)
 
     def run(client):
-        client.batch_post(
-            "/echo",
-            [{}, {}, {}],
-            preference=RequestProcessingPreference(max_concurrent_requests=1),
-        )
+        client.batch_post("/echo", [{}, {}, {}], preference=preference)
+        client.batch_post("/echo", [{}])
 
-    seen = _record_request_headers(run, credentials=credentials)
-    assert sorted(headers["authorization"] for headers in seen) == [
-        "Bearer token-1",
-        "Bearer token-2",
-        "Bearer token-3",
+    seen = _record_request_headers(run, fail_first=True, credentials=credentials)
+    assert [h["authorization"] for h in seen] == ["Bearer token-1"] * 4 + [
+        "Bearer token-2"
     ]
-    assert [options.refused_token for options in credentials.options] == [None] * 3
+    assert credentials.threads == [get_ident()] * 2
+
+
+def test_override_bypasses_credentials():
+    def run(client):
+        pref = RequestProcessingPreference(primary_api_key_override="override")
+        client.batch_post("/echo", [{}], preference=pref)
+
+    credentials = _Credentials()
+    seen = _record_request_headers(run, credentials=credentials)
+    assert seen[0]["authorization"] == "Bearer override"
+    assert credentials.options == []
 
 
 def test_refused_token_is_passed_to_the_next_call_not_retried():
@@ -398,15 +410,23 @@ def test_refused_token_is_passed_to_the_next_call_not_retried():
     assert [options.refused_token for options in credentials.options] == [None, "stale"]
 
 
-def test_credentials_work_with_async_methods():
+def test_async_calls_resolve_credentials_before_returning_and_keep_separate_tokens():
+    credentials = _Credentials("first", "second")
+
     def run(client):
         async def call():
-            await client.async_batch_post("/echo", [{}])
+            first = client.async_batch_post("/echo", [{}, {}])
+            second = client.async_batch_post_as_completed("/echo", [{}, {}, {}])
+            assert credentials.threads == [get_ident()] * 2
+            assert len([item async for item in second]) == 3
+            await first
 
         asyncio.run(call())
 
-    seen = _record_request_headers(run, credentials=_Credentials("async-token"))
-    assert seen[0]["authorization"] == "Bearer async-token"
+    seen = _record_request_headers(run, credentials=credentials)
+    assert sorted(h["authorization"] for h in seen) == (
+        ["Bearer first"] * 2 + ["Bearer second"] * 3
+    )
 
 
 def test_credentials_exception_fails_the_call():

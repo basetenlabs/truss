@@ -576,9 +576,9 @@ class PerformanceClient:
             endpoint_pool: Optional EndpointPool for weighted endpoint routing and background health checks.
             credentials: Optional object shaped like `baseten.client.Credentials`, such as
                 `baseten.client.WorkloadIdentityCredentials`, for short-lived tokens. Its
-                `access_token(options)` is called from a worker thread before every HTTP attempt
-                and must be synchronous; the SDK's credentials cache the token and refresh it
-                before it expires. Cannot be combined with `api_key`, and environment variables
+                `access_token(options)` runs synchronously once per call on the calling thread.
+                All subrequests, retries, and hedges in that call use its returned token.
+                The SDK credentials handle caching and refresh between calls. Cannot be combined with `api_key`, and environment variables
                 are not read.
 
         Example:

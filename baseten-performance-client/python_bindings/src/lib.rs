@@ -8,12 +8,11 @@ use baseten_performance_client_core::{
     EndpointPool as CoreEndpointPool, EndpointPoolConfig, HeaderMap,
     HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore, RequestBodyFormat,
     RequestCompression, RequestProcessingPreference as RustRequestProcessingPreference,
-    TokenProvider, DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES,
-    DEFAULT_REQUEST_TIMEOUT_S, DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE,
-    INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
+    DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
+    DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS,
+    RETRY_BUDGET_PERCENTAGE,
 };
 
-use async_trait::async_trait;
 use baseten_performance_client_core::http_client::BatchPayload;
 use futures::stream::{self, AbortHandle, Abortable, StreamExt, TryStreamExt};
 use ndarray::Array2;
@@ -82,30 +81,30 @@ where
     }
 }
 
-/// Gets the bearer token of each request from Python `credentials`, any object shaped like
+/// Gets the bearer token of each call from Python `credentials`, any object shaped like
 /// `baseten.client.Credentials`: `access_token(options)` returning an object with a `token` str.
 /// Duck-typed so this package does not depend on the baseten SDK.
 const ASYNC_CREDENTIALS_MESSAGE: &str = "credentials.access_token must be synchronous; pass sync \
      credentials, such as WorkloadIdentityCredentials rather than AsyncWorkloadIdentityCredentials";
 
 struct PyCredentials {
-    credentials: Arc<Py<PyAny>>,
+    credentials: Py<PyAny>,
+    refused_token: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl PyCredentials {
-    fn access_token(
-        py: Python<'_>,
-        credentials: &Py<PyAny>,
-        refused_token: Option<String>,
-    ) -> PyResult<String> {
+    fn access_token(&self, py: Python<'_>) -> PyResult<String> {
         // Mirrors baseten.client.AccessTokenOptions.
         let fields = PyDict::new(py);
+        let refused_token = self.refused_token.lock().unwrap().take();
         fields.set_item("refused_token", refused_token)?;
         let options = py
             .import("types")?
             .getattr("SimpleNamespace")?
             .call((), Some(&fields))?;
-        let access_token = credentials.call_method1(py, "access_token", (options,))?;
+        let access_token = self
+            .credentials
+            .call_method1(py, "access_token", (options,))?;
         let access_token = access_token.bind(py);
         if access_token.hasattr("__await__")? {
             if access_token.hasattr("close")? {
@@ -114,23 +113,6 @@ impl PyCredentials {
             return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
         }
         access_token.getattr("token")?.extract::<String>()
-    }
-}
-
-#[async_trait]
-impl TokenProvider for PyCredentials {
-    async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
-        let credentials = Arc::clone(&self.credentials);
-        // A blocking thread waits for the GIL, so a busy interpreter cannot stall a runtime worker.
-        tokio::task::spawn_blocking(move || {
-            Python::with_gil(|py| Self::access_token(py, &credentials, refused_token)).map_err(
-                |err| ClientError::Network(format!("credentials.access_token failed: {err}")),
-            )
-        })
-        .await
-        .map_err(|err| {
-            ClientError::Network(format!("credentials.access_token task failed: {err}"))
-        })?
     }
 }
 
@@ -933,10 +915,38 @@ impl RequestProcessingPreference {
 #[pyclass]
 struct PerformanceClient {
     core_client: PerformanceClientCore,
+    credentials: Option<PyCredentials>,
     runtime: Arc<Runtime>,
 }
 
 impl PerformanceClient {
+    fn client_for_call(
+        &self,
+        py: Python<'_>,
+        preference: Option<&RequestProcessingPreference>,
+    ) -> PyResult<PerformanceClientCore> {
+        if let Some(credentials) = &self.credentials {
+            if preference
+                .and_then(|p| p.primary_api_key_override.as_ref())
+                .is_none()
+            {
+                let token = credentials.access_token(py).map_err(|err| {
+                    PyValueError::new_err(format!("credentials.access_token failed: {err}"))
+                })?;
+                if token.is_empty() {
+                    return Err(PyValueError::new_err(
+                        "token provider returned an empty token",
+                    ));
+                }
+                return Ok(self.core_client.with_credential(Credential::BatchToken {
+                    token: token.into(),
+                    refused_token: Arc::clone(&credentials.refused_token),
+                }));
+            }
+        }
+        Ok(self.core_client.clone())
+    }
+
     fn convert_core_error_to_py_err(err: ClientError) -> PyErr {
         match err {
             ClientError::LocalTimeout(msg, _) => {
@@ -1045,7 +1055,7 @@ impl PerformanceClient {
     ) -> PyResult<Self> {
         let wrapper = client_wrapper.map(|w| w.inner);
         let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-        let core_client = match credentials {
+        let core_client = match &credentials {
             Some(_) if api_key.is_some() => {
                 return Err(PyValueError::new_err(
                     "pass either api_key or credentials, not both",
@@ -1069,11 +1079,8 @@ impl PerformanceClient {
                 {
                     return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
                 }
-                PerformanceClientCore::new_with_token_provider(
+                PerformanceClientCore::new_for_call_credentials(
                     base_url,
-                    Arc::new(PyCredentials {
-                        credentials: Arc::new(credentials),
-                    }),
                     http_version,
                     wrapper,
                     proxy,
@@ -1093,13 +1100,17 @@ impl PerformanceClient {
 
         Ok(PerformanceClient {
             core_client,
+            credentials: credentials.map(|credentials| PyCredentials {
+                credentials,
+                refused_token: Default::default(),
+            }),
             runtime: Arc::clone(&GLOBAL_RUNTIME),
         })
     }
 
     #[getter]
     fn api_key(&self) -> PyResult<String> {
-        if let Credential::TokenProvider(_) = self.core_client.credential() {
+        if self.credentials.is_some() {
             return Err(PyValueError::new_err(
                 "this client authenticates with credentials and has no static api_key",
             ));
@@ -1160,7 +1171,7 @@ impl PerformanceClient {
             }
         }
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
         let rt: Arc<Runtime> = Arc::clone(&self.runtime);
 
         // Use provided preference or create default
@@ -1243,7 +1254,7 @@ impl PerformanceClient {
             }
         }
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
 
         // Use provided preference or create default
         let rust_preference = rust_preference_from_py(preference);
@@ -1294,7 +1305,7 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Texts list cannot be empty"));
         }
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
         let rt = Arc::clone(&self.runtime);
         let truncation_direction_owned = truncation_direction.to_string();
 
@@ -1350,7 +1361,7 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Texts list cannot be empty"));
         }
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
@@ -1402,7 +1413,7 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Inputs list cannot be empty"));
         }
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
         let rt = Arc::clone(&self.runtime);
         let truncation_direction_owned = truncation_direction.to_string();
 
@@ -1454,7 +1465,7 @@ impl PerformanceClient {
             return Err(PyValueError::new_err("Inputs list cannot be empty"));
         }
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
@@ -1541,7 +1552,7 @@ impl PerformanceClient {
 
         let payloads_json = collect_batch_payloads(py, payloads)?;
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
         let rt = Arc::clone(&self.runtime);
 
         // Use provided preference or create default
@@ -1587,7 +1598,7 @@ impl PerformanceClient {
 
         let payloads_json = collect_batch_payloads(py, payloads)?;
 
-        let core_client = self.core_client.clone();
+        let core_client = self.client_for_call(py, preference)?;
 
         // Use provided preference or create default
         let rust_preference = rust_preference_from_py(preference);
@@ -1632,7 +1643,7 @@ impl PerformanceClient {
         }
 
         let payloads = collect_batch_payloads(py, payloads)?;
-        let client = self.core_client.clone();
+        let client = self.client_for_call(py, preference)?;
         let preference = rust_preference_from_py(preference);
         let method =
             baseten_performance_client_core::HttpMethod::from_optional_str(method.as_deref())

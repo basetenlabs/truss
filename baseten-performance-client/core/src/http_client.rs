@@ -399,8 +399,8 @@ async fn send_request_with_retry(
         } else {
             None
         };
-        // Asked per attempt, after any wait for a retry permit, so a retry does not
-        // send a token that expired during its backoff or while queued.
+        // Dynamic providers resolve after the retry wait. A batch-scoped credential
+        // borrows the token captured at call entry.
         let token = config.credential.token().await?;
 
         // Only hedge on the first request (retries_done <= 1)
