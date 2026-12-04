@@ -1,4 +1,4 @@
-"""batch_post / async_batch_post take and return raw JSON bytes without re-encoding."""
+"""batch_post / async_batch_post support pre-encoded request bodies and raw responses."""
 
 import json
 import threading
@@ -92,20 +92,34 @@ async def test_async_batch_post_raw_bytes_response(client):
 
 
 @pytest.mark.anyio
-async def test_batch_post_transcodes_json_bytes_to_messagepack(client):
+@pytest.mark.parametrize(
+    "method", ["batch_post", "async_batch_post", "async_batch_post_as_completed"]
+)
+async def test_preencoded_msgpack_bytes(client, method):
     preference = RequestProcessingPreference(request_body_format="msgpack")
-    batch = client.async_batch_post_as_completed(
-        "/echo", [b' {"x": 1} '], preference, raw_bytes=True
+    # A map with a binary value and a fixext1 value, both containing non-UTF-8 bytes.
+    packed = bytes.fromhex("82 a362696e c40200ff a3657874 d401fe")
+    call = getattr(client, method)(
+        "/echo", [packed, {"x": 1}], preference, raw_bytes=True
     )
-    result = [json.loads(item.data) async for item in batch]
-    assert result == [
+    if method == "async_batch_post_as_completed":
+        items = {item.index: item.data async for item in call}
+        bodies = [items[0], items[1]]
+    else:
+        response = await call if method == "async_batch_post" else call
+        bodies = response.data
+    assert [json.loads(body) for body in bodies] == [
         {
-            "raw": "81a17801",
+            "raw": raw,
             "content_type": "application/msgpack",
             "accept": "application/json",
         }
+        for raw in [packed.hex(), "81a17801"]
     ]
 
+
+def test_request_body_format_validation():
+    preference = RequestProcessingPreference(request_body_format="msgpack")
     with pytest.raises(ValueError, match="unsupported request body format"):
         preference.request_body_format = "yaml"
     assert preference.request_body_format == "msgpack"

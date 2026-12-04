@@ -761,8 +761,8 @@ class PerformanceClient:
             url_path: The specific API path to send requests to (e.g., "/v1/custom_endpoint").
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
-                      A `bytes` item must be UTF-8 encoded JSON (e.g. from orjson.dumps). It is
-                      sent byte for byte in JSON mode and converted to MessagePack in MessagePack mode.
+                      A bytes item is already encoded in request_body_format: UTF-8 JSON by default,
+                      or packed MessagePack in msgpack mode. Its contents are sent unchanged.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".
@@ -932,6 +932,7 @@ class PerformanceClient:
     ) -> AsyncBatchPostIterator:
         """Yield one response per request in completion order.
 
+        Byte payloads must already be encoded in the selected request body format.
         Each result carries the input index. Await aclose() to stop outstanding
         requests when leaving the iteration early.
         """
@@ -954,8 +955,8 @@ class PerformanceClient:
             url_path: The specific API path to send requests to (e.g., "/v1/custom_endpoint").
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
-                      A `bytes` item must be UTF-8 encoded JSON (e.g. from orjson.dumps). It is
-                      sent byte for byte in JSON mode and converted to MessagePack in MessagePack mode.
+                      A bytes item is already encoded in request_body_format: UTF-8 JSON by default,
+                      or packed MessagePack in msgpack mode. Its contents are sent unchanged.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".
