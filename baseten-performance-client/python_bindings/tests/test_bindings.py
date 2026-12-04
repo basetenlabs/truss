@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from types import SimpleNamespace
@@ -346,34 +347,60 @@ def test_send_batch_key():
 
 
 class _Credentials:
-    """Shaped like baseten.client.Credentials; hands out the given tokens in order."""
+    """Shaped like baseten.client.Credentials; hands out the given tokens in order,
+    each valid for lifetime."""
 
-    def __init__(self, *tokens):
+    def __init__(self, *tokens, lifetime=timedelta(hours=1)):
         self._tokens = iter(tokens)
+        self._lifetime = lifetime
         self.options = []
 
     def access_token(self, options):
         self.options.append(options)
-        return SimpleNamespace(token=next(self._tokens), expires_at=None)
-
-
-def test_credentials_supply_the_bearer_token_of_every_request():
-    credentials = _Credentials("token-1", "token-2", "token-3")
-
-    def run(client):
-        client.batch_post(
-            "/echo",
-            [{}, {}, {}],
-            preference=RequestProcessingPreference(max_concurrent_requests=1),
+        return SimpleNamespace(
+            token=next(self._tokens),
+            expires_at=datetime.now(timezone.utc) + self._lifetime,
         )
 
-    seen = _record_request_headers(run, credentials=credentials)
+
+def _post_three_one_at_a_time(client):
+    client.batch_post(
+        "/echo",
+        [{}, {}, {}],
+        preference=RequestProcessingPreference(max_concurrent_requests=1),
+    )
+
+
+def test_credentials_token_is_reused_until_due_for_refresh():
+    credentials = _Credentials("token-1", "token-2")
+
+    seen = _record_request_headers(_post_three_one_at_a_time, credentials=credentials)
+    assert [headers["authorization"] for headers in seen] == ["Bearer token-1"] * 3
+    assert [options.refused_token for options in credentials.options] == [None]
+
+
+def test_credentials_are_asked_again_once_the_token_is_due_for_refresh():
+    credentials = _Credentials("token-1", "token-2", "token-3", lifetime=timedelta(0))
+
+    seen = _record_request_headers(_post_three_one_at_a_time, credentials=credentials)
     assert sorted(headers["authorization"] for headers in seen) == [
         "Bearer token-1",
         "Bearer token-2",
         "Bearer token-3",
     ]
     assert [options.refused_token for options in credentials.options] == [None] * 3
+
+
+def test_credentials_without_expires_at_fail_the_call():
+    class NoExpiry:
+        def access_token(self, options):
+            return SimpleNamespace(token="token", expires_at=None)
+
+    def run(client):
+        with pytest.raises(ValueError, match="expires_at as a datetime"):
+            client.batch_post("/echo", [{}])
+
+    assert _record_request_headers(run, credentials=NoExpiry()) == []
 
 
 def test_refused_token_is_passed_to_the_next_call_not_retried():

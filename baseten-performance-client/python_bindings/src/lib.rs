@@ -1,7 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use baseten_performance_client_core::{
-    BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
+    AccessToken, BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
     CoreClassificationResponse, CoreClassificationResult, CoreEmbeddingVariant,
     CoreOpenAIEmbeddingData, CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse,
     CoreRerankResult, Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
@@ -26,7 +26,7 @@ use pyo3::types::{PyBytes, PyDict, PyType};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 
@@ -97,7 +97,7 @@ impl PyCredentials {
         py: Python<'_>,
         credentials: &Py<PyAny>,
         refused_token: Option<String>,
-    ) -> PyResult<String> {
+    ) -> PyResult<AccessToken> {
         // Mirrors baseten.client.AccessTokenOptions.
         let fields = PyDict::new(py);
         fields.set_item("refused_token", refused_token)?;
@@ -113,13 +113,28 @@ impl PyCredentials {
             }
             return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
         }
-        access_token.getattr("token")?.extract::<String>()
+        let token = access_token.getattr("token")?.extract::<String>()?;
+        let expires_at = access_token
+            .getattr("expires_at")?
+            .call_method0("timestamp")
+            .and_then(|seconds| seconds.extract::<f64>())
+            .ok()
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .ok_or_else(|| {
+                PyTypeError::new_err(
+                    "credentials.access_token() must return expires_at as a datetime",
+                )
+            })?;
+        Ok(AccessToken {
+            token,
+            expires_at: SystemTime::UNIX_EPOCH + expires_at,
+        })
     }
 }
 
 #[async_trait]
 impl TokenProvider for PyCredentials {
-    async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
+    async fn token(&self, refused_token: Option<String>) -> Result<AccessToken, ClientError> {
         let credentials = Arc::clone(&self.credentials);
         // A blocking thread waits for the GIL, so a busy interpreter cannot stall a runtime worker.
         tokio::task::spawn_blocking(move || {
@@ -1043,9 +1058,17 @@ impl PerformanceClient {
         endpoint_pool: Option<&PyEndpointPool>,
         credentials: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let wrapper = client_wrapper.map(|w| w.inner);
-        let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-        let core_client = match credentials {
+        let mut builder = PerformanceClientCore::builder(base_url).http_version(http_version);
+        if let Some(wrapper) = client_wrapper {
+            builder = builder.client_wrapper(wrapper.inner);
+        }
+        if let Some(proxy) = proxy {
+            builder = builder.proxy(proxy);
+        }
+        if let Some(pool) = endpoint_pool {
+            builder = builder.endpoint_pool(Arc::clone(&pool.inner));
+        }
+        let builder = match credentials {
             Some(_) if api_key.is_some() => {
                 return Err(PyValueError::new_err(
                     "pass either api_key or credentials, not both",
@@ -1069,27 +1092,18 @@ impl PerformanceClient {
                 {
                     return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
                 }
-                PerformanceClientCore::new_with_token_provider(
-                    base_url,
-                    Arc::new(PyCredentials {
-                        credentials: Arc::new(credentials),
-                    }),
-                    http_version,
-                    wrapper,
-                    proxy,
-                    endpoint_pool,
-                )
+                builder.token_provider(Arc::new(PyCredentials {
+                    credentials: Arc::new(credentials),
+                }))
             }
-            None => PerformanceClientCore::new(
-                base_url,
-                api_key,
-                http_version,
-                wrapper,
-                proxy,
-                endpoint_pool,
-            ),
-        }
-        .map_err(Self::convert_core_error_to_py_err)?;
+            None => match api_key {
+                Some(api_key) => builder.api_key(api_key),
+                None => builder,
+            },
+        };
+        let core_client = builder
+            .build()
+            .map_err(Self::convert_core_error_to_py_err)?;
 
         Ok(PerformanceClient {
             core_client,

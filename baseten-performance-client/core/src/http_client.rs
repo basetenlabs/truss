@@ -655,7 +655,7 @@ fn is_retryable_status(status: u16, config: &RequestProcessingConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{Credential, ProvidedToken, TokenProvider};
+    use crate::auth::{AccessToken, Credential, ProvidedToken, TokenProvider};
     use crate::cancellation::CancellationToken;
     use crate::http::HttpMethod;
     use crate::{PerformanceClientCore, RequestCompression, RequestProcessingPreference};
@@ -883,6 +883,7 @@ mod tests {
     }
 
     /// Records whether the retry permits had been released when each token was handed out.
+    /// Its tokens are already expired, so every attempt asks for a new one.
     struct RecordingTokenProvider {
         released: Arc<AtomicBool>,
         released_at_call: Mutex<Vec<bool>>,
@@ -890,10 +891,13 @@ mod tests {
 
     #[async_trait]
     impl TokenProvider for RecordingTokenProvider {
-        async fn token(&self, _refused_token: Option<String>) -> Result<String, ClientError> {
+        async fn token(&self, _refused_token: Option<String>) -> Result<AccessToken, ClientError> {
             let mut calls = self.released_at_call.lock().unwrap();
             calls.push(self.released.load(Ordering::SeqCst));
-            Ok(format!("token-{}", calls.len()))
+            Ok(AccessToken {
+                token: format!("token-{}", calls.len()),
+                expires_at: std::time::SystemTime::now(),
+            })
         }
     }
 

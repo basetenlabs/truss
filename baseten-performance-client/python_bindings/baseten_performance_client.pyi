@@ -576,10 +576,10 @@ class PerformanceClient:
             endpoint_pool: Optional EndpointPool for weighted endpoint routing and background health checks.
             credentials: Optional object shaped like `baseten.client.Credentials`, such as
                 `baseten.client.WorkloadIdentityCredentials`, for short-lived tokens. Its
-                `access_token(options)` is called from a worker thread before every HTTP attempt
-                and must be synchronous; the SDK's credentials cache the token and refresh it
-                before it expires. Cannot be combined with `api_key`, and environment variables
-                are not read.
+                `access_token(options)` is called from a worker thread, must be synchronous and
+                must return `.token` and `.expires_at` (a datetime); the client reuses the token
+                until shortly before it expires. Cannot be combined with `api_key`, and
+                environment variables are not read.
 
         Example:
             >>> client = PerformanceClient(base_url="https://example.api.baseten.co/sync", api_key="your_key", http_version=1)

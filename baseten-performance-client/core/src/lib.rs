@@ -12,9 +12,12 @@ pub mod split_policy;
 pub mod utils;
 
 // JoinSetGuard is internal only - not reexported
-pub use auth::{Credential, ProvidedToken, TokenProvider};
+pub use auth::{AccessToken, Credential, ProvidedToken, TokenProvider};
 pub use cancellation::CancellationToken;
-pub use client::{BatchPostItem, BatchPostStream, HttpClientWrapper, PerformanceClientCore};
+pub use client::{
+    BatchPostItem, BatchPostStream, HttpClientWrapper, PerformanceClientCore,
+    PerformanceClientCoreBuilder,
+};
 pub use constants::*;
 pub use endpoint_routing::{
     Endpoint, EndpointConfig, EndpointHealthCheckConfig, EndpointHealthConfig,

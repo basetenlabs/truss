@@ -1171,21 +1171,36 @@ async fn test_primary_api_key_override_is_sent_as_bearer() {
     }
 }
 
-/// Hands out `token-1`, `token-2`, ... or the scripted tokens first, recording the
-/// refused token each call was given.
+/// Hands out `token-1`, `token-2`, ... valid for `lifetime`, recording the refused
+/// token each call was given.
 struct CountingTokenProvider {
     calls: AtomicUsize,
-    scripted: Vec<&'static str>,
+    lifetime: Duration,
+    delay: Duration,
     refused_tokens: std::sync::Mutex<Vec<Option<String>>>,
 }
 
 impl CountingTokenProvider {
-    fn new(scripted: Vec<&'static str>) -> Arc<Self> {
+    fn new(lifetime: Duration) -> Arc<Self> {
+        Self::with_delay(lifetime, Duration::ZERO)
+    }
+
+    fn with_delay(lifetime: Duration, delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
-            scripted,
+            lifetime,
+            delay,
             refused_tokens: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// Its tokens are already expired, so every request asks for a new one.
+    fn expiring() -> Arc<Self> {
+        Self::new(Duration::ZERO)
+    }
+
+    fn long_lived() -> Arc<Self> {
+        Self::new(Duration::from_secs(3600))
     }
 
     fn calls(&self) -> usize {
@@ -1199,12 +1214,13 @@ impl CountingTokenProvider {
 
 #[async_trait::async_trait]
 impl TokenProvider for CountingTokenProvider {
-    async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
+    async fn token(&self, refused_token: Option<String>) -> Result<AccessToken, ClientError> {
         self.refused_tokens.lock().unwrap().push(refused_token);
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(match self.scripted.get(call) {
-            Some(token) => token.to_string(),
-            None => format!("token-{}", call + 1),
+        tokio::time::sleep(self.delay).await;
+        Ok(AccessToken {
+            token: format!("token-{}", call + 1),
+            expires_at: std::time::SystemTime::now() + self.lifetime,
         })
     }
 }
@@ -1213,7 +1229,7 @@ struct FailingTokenProvider;
 
 #[async_trait::async_trait]
 impl TokenProvider for FailingTokenProvider {
-    async fn token(&self, _refused_token: Option<String>) -> Result<String, ClientError> {
+    async fn token(&self, _refused_token: Option<String>) -> Result<AccessToken, ClientError> {
         Err(ClientError::Network("identity provider unavailable".into()))
     }
 }
@@ -1277,15 +1293,10 @@ fn token_provider_client(
     base_url: &str,
     provider: Arc<dyn TokenProvider>,
 ) -> PerformanceClientCore {
-    PerformanceClientCore::new_with_token_provider(
-        base_url.to_string(),
-        provider,
-        1,
-        None,
-        None,
-        None,
-    )
-    .unwrap()
+    PerformanceClientCore::builder(base_url.to_string())
+        .token_provider(provider)
+        .build()
+        .unwrap()
 }
 
 async fn post_auth(
@@ -1304,10 +1315,45 @@ async fn post_auth(
         .map(|_| ())
 }
 
+async fn seen_authorization(server: &AuthServer) -> Vec<String> {
+    server.seen_authorization.lock().await.clone()
+}
+
 #[tokio::test]
-async fn test_token_provider_is_asked_for_every_request() {
+async fn test_token_is_reused_until_due_for_refresh() {
     let server = start_auth_server(&[], None).await;
-    let provider = CountingTokenProvider::new(vec![]);
+    let provider = CountingTokenProvider::long_lived();
+    let client = token_provider_client(&server.base_url, provider.clone());
+
+    post_auth(&client, 3, &single_request_preference())
+        .await
+        .unwrap();
+
+    assert_eq!(seen_authorization(&server).await, vec!["Bearer token-1"; 3]);
+    assert_eq!(provider.calls(), 1);
+}
+
+#[tokio::test]
+async fn test_concurrent_requests_share_one_token_refresh() {
+    let server = start_auth_server(&[], None).await;
+    let provider =
+        CountingTokenProvider::with_delay(Duration::from_secs(3600), Duration::from_millis(100));
+    let client = token_provider_client(&server.base_url, provider.clone());
+    let preference = RequestProcessingPreference::new()
+        .with_max_concurrent_requests(8)
+        .with_batch_size(1)
+        .with_timeout_s(5.0);
+
+    post_auth(&client, 8, &preference).await.unwrap();
+
+    assert_eq!(seen_authorization(&server).await, vec!["Bearer token-1"; 8]);
+    assert_eq!(provider.calls(), 1);
+}
+
+#[tokio::test]
+async fn test_token_due_for_refresh_is_replaced() {
+    let server = start_auth_server(&[], None).await;
+    let provider = CountingTokenProvider::expiring();
     let client = token_provider_client(&server.base_url, provider.clone());
 
     post_auth(&client, 3, &single_request_preference())
@@ -1329,7 +1375,7 @@ async fn test_token_provider_is_asked_for_every_request() {
 #[tokio::test]
 async fn test_batch_post_as_completed_uses_token_provider_for_each_request() {
     let server = start_auth_server(&[], None).await;
-    let provider = CountingTokenProvider::new(vec![]);
+    let provider = CountingTokenProvider::expiring();
     let client = token_provider_client(&server.base_url, provider.clone());
     let results: Vec<_> = client
         .process_batch_post_as_completed(
@@ -1358,7 +1404,7 @@ async fn test_unauthorized_is_not_retried_with_a_new_token() {
     // A 401 can come from the model itself, so even invalid_token is returned as is.
     for www_authenticate in [None, Some(INVALID_TOKEN), Some(BASETEN_INVALID_TOKEN)] {
         let server = start_auth_server(&["token-1"], www_authenticate).await;
-        let provider = CountingTokenProvider::new(vec![]);
+        let provider = CountingTokenProvider::expiring();
         let client = token_provider_client(&server.base_url, provider.clone());
 
         let error = post_auth(&client, 1, &single_request_preference())
@@ -1378,35 +1424,53 @@ async fn test_unauthorized_is_not_retried_with_a_new_token() {
 }
 
 #[tokio::test]
-async fn test_token_refused_by_baseten_is_passed_to_the_next_call() {
-    // Only Baseten's challenge marks the token as refused; a model's own 401 does not.
-    for (www_authenticate, refused) in [
-        (None, None),
-        (Some(INVALID_TOKEN), None),
-        (Some(BASETEN_INVALID_TOKEN), Some("token-1".to_string())),
-    ] {
+async fn test_token_refused_by_baseten_is_replaced_and_passed_to_the_provider() {
+    let server = start_auth_server(&["token-1"], Some(BASETEN_INVALID_TOKEN)).await;
+    let provider = CountingTokenProvider::long_lived();
+    let client = token_provider_client(&server.base_url, provider.clone());
+
+    post_auth(&client, 1, &single_request_preference())
+        .await
+        .unwrap_err();
+    for _ in 0..2 {
+        post_auth(&client, 1, &single_request_preference())
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        seen_authorization(&server).await,
+        vec!["Bearer token-1", "Bearer token-2", "Bearer token-2"]
+    );
+    assert_eq!(
+        provider.refused_tokens(),
+        vec![None, Some("token-1".into())]
+    );
+}
+
+#[tokio::test]
+async fn test_unauthorized_without_baseten_challenge_keeps_the_cached_token() {
+    // A model's own 401 says nothing about the token.
+    for www_authenticate in [None, Some(INVALID_TOKEN)] {
         let server = start_auth_server(&["token-1"], www_authenticate).await;
-        let provider = CountingTokenProvider::new(vec![]);
+        let provider = CountingTokenProvider::long_lived();
         let client = token_provider_client(&server.base_url, provider.clone());
 
-        post_auth(&client, 1, &single_request_preference())
-            .await
-            .unwrap_err();
-        post_auth(&client, 1, &single_request_preference())
-            .await
-            .unwrap();
-        post_auth(&client, 1, &single_request_preference())
-            .await
-            .unwrap();
+        for _ in 0..2 {
+            post_auth(&client, 1, &single_request_preference())
+                .await
+                .unwrap_err();
+        }
 
-        assert_eq!(provider.refused_tokens(), vec![None, refused, None]);
+        assert_eq!(seen_authorization(&server).await, vec!["Bearer token-1"; 2]);
+        assert_eq!(provider.refused_tokens(), vec![None]);
     }
 }
 
 #[tokio::test]
 async fn test_primary_api_key_override_takes_precedence_over_token_provider() {
     let server = start_auth_server(&[], None).await;
-    let provider = CountingTokenProvider::new(vec![]);
+    let provider = CountingTokenProvider::long_lived();
     let client = token_provider_client(&server.base_url, provider.clone());
 
     let preference = single_request_preference().with_primary_api_key_override("override".into());
@@ -1417,6 +1481,18 @@ async fn test_primary_api_key_override_takes_precedence_over_token_provider() {
         vec!["Bearer override"]
     );
     assert_eq!(provider.calls(), 0);
+}
+
+#[test]
+fn test_builder_rejects_both_api_key_and_token_provider() {
+    let result = PerformanceClientCore::builder("http://127.0.0.1:1".to_string())
+        .api_key("key".to_string())
+        .token_provider(CountingTokenProvider::long_lived())
+        .build();
+
+    assert!(
+        matches!(result, Err(ClientError::InvalidParameter(ref message)) if message.contains("not both"))
+    );
 }
 
 #[tokio::test]

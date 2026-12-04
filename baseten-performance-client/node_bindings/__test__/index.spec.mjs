@@ -241,23 +241,38 @@ function credentialsFrom(accessToken) {
   return {accessToken}
 }
 
-test('credentials supply the bearer token of every request', async (t) => {
+const HOUR_MS = 60 * 60 * 1000
+
+// Records each call's options and hands out token-1, token-2, ... valid for lifetimeMs.
+function countingCredentials(lifetimeMs) {
   let calls = 0
   const options = []
-  const seen = await recordRequestHeaders(
-    t,
-    async (client) => {
-      const maxConcurrentRequests = 1
-      const preference = new RequestProcessingPreference(maxConcurrentRequests)
-      await client.batchPost('/echo', [{}, {}, {}], preference)
-    },
-    {
-      credentials: credentialsFrom(async (opts) => {
-        options.push(opts)
-        return {token: `token-${++calls}`, expiresAt: new Date()}
-      }),
-    },
+  const credentials = credentialsFrom(async (opts) => {
+    options.push(opts)
+    return {token: `token-${++calls}`, expiresAt: new Date(Date.now() + lifetimeMs)}
+  })
+  return {credentials, options}
+}
+
+async function postThreeOneAtATime(client) {
+  const maxConcurrentRequests = 1
+  const preference = new RequestProcessingPreference(maxConcurrentRequests)
+  await client.batchPost('/echo', [{}, {}, {}], preference)
+}
+
+test('credentials token is reused until due for refresh', async (t) => {
+  const {credentials, options} = countingCredentials(HOUR_MS)
+  const seen = await recordRequestHeaders(t, postThreeOneAtATime, {credentials})
+  t.deepEqual(
+    seen.map((headers) => headers.authorization),
+    Array(3).fill('Bearer token-1'),
   )
+  t.deepEqual(options, [{}])
+})
+
+test('credentials are asked again once the token is due for refresh', async (t) => {
+  const {credentials, options} = countingCredentials(0)
+  const seen = await recordRequestHeaders(t, postThreeOneAtATime, {credentials})
   t.deepEqual(seen.map((headers) => headers.authorization).sort(), [
     'Bearer token-1',
     'Bearer token-2',
@@ -281,7 +296,7 @@ test('a refused token is passed to the next call, not retried', async (t) => {
     {
       credentials: credentialsFrom(async (opts) => {
         options.push(opts)
-        return {token: tokens.shift()}
+        return {token: tokens.shift(), expiresAt: new Date(Date.now() + HOUR_MS)}
       }),
       rejectedTokens: ['stale'],
     },
@@ -297,7 +312,8 @@ test('credentials failures fail the call without sending it', async (t) => {
   for (const [accessToken, message] of [
     [() => { throw new Error('identity provider unavailable') }, /threw: Error: identity provider unavailable/],
     [async () => { throw new Error('identity provider unavailable') }, /rejected: Error: identity provider unavailable/],
-    [async () => 'bare-token', /must resolve to \{ token: string \}, got undefined/],
+    [async () => 'bare-token', /must resolve to \{ token: string, expiresAt: Date \}, got token undefined/],
+    [async () => ({token: 't'}), /got no valid expiresAt/],
     // String() throws for these, so the message falls back instead of crashing Node.js.
     [() => { throw Object.create(null) }, /threw: \[object Object\]/],
     [async () => { throw Object.create(null) }, /rejected: \[object Object\]/],

@@ -41,16 +41,18 @@ Short-lived credentials, such as Baseten access tokens obtained through workload
 federation, can expire while a long-running client is still in use. Instead of an API key, pass
 `credentials`: an object shaped like `baseten.client.Credentials`, such as
 `WorkloadIdentityCredentials` from the `baseten` package. Its synchronous `access_token(options)`
-is called from a worker thread before every HTTP attempt, and the result's `.token` is sent as
-`Authorization: Bearer <token>`. The SDK's credentials cache the token and refresh it before it
-expires. This package does not depend on the SDK; any object with the same method works.
+is called from a worker thread, and the result's `.token` is sent as `Authorization: Bearer
+<token>`. The client keeps the token until a minute before its `.expires_at` (half its lifetime for
+shorter-lived tokens), then asks again, once for all requests waiting on it. This package does not
+depend on the SDK; any object with the same method works.
 
 - Async credentials, such as `AsyncWorkloadIdentityCredentials`, are rejected when the client is
   created.
 - A `401` is returned as is, without retrying: on a model endpoint it can come from the model
-  itself. When Baseten refused the token, the next request passes it as `refused_token` so the
-  credentials replace it.
-- If the credentials raise, the call fails with `ValueError` without sending the request.
+  itself. When Baseten refused the token, the next request asks for a new one and passes the
+  refused one as `refused_token` so the credentials replace it.
+- If the credentials raise or return no `datetime` `expires_at`, the call fails with `ValueError`
+  without sending the request.
 - `credentials` cannot be combined with `api_key`, and the API key environment variables are not
   read. A per-call `primary_api_key_override` still takes precedence.
 - `Endpoint` health checks in an `EndpointPool` keep using each endpoint's own API key.

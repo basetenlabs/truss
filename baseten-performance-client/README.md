@@ -109,17 +109,19 @@ const advancedClient = new PerformanceClient(baseUrlEmbed, apiKey, 2, httpWrappe
 Short-lived credentials, such as Baseten access tokens obtained through workload identity
 federation, can expire while a long-running client is still in use. Instead of an API key, pass
 `credentials`: an object shaped like the Baseten SDK's `Credentials`, such as
-`WorkloadIdentityCredentials`. The client asks it for a token before every HTTP attempt and sends
-it as `Authorization: Bearer <token>`. The SDK's credentials cache the token and refresh it before
-it expires. This package does not depend on the SDK; any object with the same method works.
+`WorkloadIdentityCredentials`. The client sends its token as `Authorization: Bearer <token>` and
+keeps it until a minute before it expires (half its lifetime for shorter-lived tokens), then asks
+again, once for all requests waiting on it. This package does not depend on the SDK; any object
+with the same method works.
 
 - Python calls the synchronous `access_token(options)` from a worker thread and reads `.token`
-  from the result. Async credentials, such as `AsyncWorkloadIdentityCredentials`, are rejected
-  when the client is created.
-- Node.js calls `accessToken(options)` and reads `token` from the resolved value.
+  and `.expires_at` (a `datetime`) from the result. Async credentials, such as
+  `AsyncWorkloadIdentityCredentials`, are rejected when the client is created.
+- Node.js calls `accessToken(options)` and reads `token` and `expiresAt` (a `Date`) from the
+  resolved value.
 - A `401` is returned as is, without retrying: on a model endpoint it can come from the model
-  itself. When Baseten refused the token, the next request passes it as `refused_token`
-  (`refusedToken` in Node.js) so the credentials replace it.
+  itself. When Baseten refused the token, the next request asks for a new one and passes the
+  refused one as `refused_token` (`refusedToken` in Node.js) so the credentials replace it.
 - If the credentials raise, the call fails without sending the request.
 - `credentials` cannot be combined with `api_key`, and the API key environment variables are not
   read. A per-call `primary_api_key_override` still takes precedence.
@@ -161,7 +163,7 @@ const client = new PerformanceClient(
 ```
 
 Rust: implement the `TokenProvider` trait and create the client with
-`PerformanceClientCore::new_with_token_provider`.
+`PerformanceClientCore::builder(base_url).token_provider(provider).build()`.
 
 ### EndpointPool
 

@@ -441,16 +441,17 @@ const client = new PerformanceClient(
 Short-lived credentials, such as Baseten access tokens obtained through workload identity
 federation, can expire while a long-running client is still in use. Instead of an API key, pass
 `credentials`: an object shaped like `Credentials` from `@basetenlabs/client`, such as
-`WorkloadIdentityCredentials`. Its `accessToken(options)` is called on the main thread before
-every HTTP attempt, and the resolved `token` is sent as `Authorization: Bearer <token>`. The SDK's
-credentials cache the token and refresh it before it expires. This package does not depend on the
-SDK; any object with the same method works.
+`WorkloadIdentityCredentials`. Its `accessToken(options)` is called on the main thread, and the
+resolved `token` is sent as `Authorization: Bearer <token>`. The client keeps the token until a
+minute before its `expiresAt` (half its lifetime for shorter-lived tokens), then asks again, once
+for all requests waiting on it. This package does not depend on the SDK; any object with the same
+method works.
 
 - A `401` is returned as is, without retrying: on a model endpoint it can come from the model
-  itself. When Baseten refused the token, the next request passes it as `refusedToken` so the
-  credentials replace it.
-- If `accessToken` throws, rejects or resolves without a string `token`, the call rejects without
-  sending the request.
+  itself. When Baseten refused the token, the next request asks for a new one and passes the
+  refused one as `refusedToken` so the credentials replace it.
+- If `accessToken` throws, rejects or resolves without a string `token` and a `Date` `expiresAt`,
+  the call rejects without sending the request.
 - `credentials` cannot be combined with `apiKey`, and the API key environment variables are not
   read. A per-call `primaryApiKeyOverride` still takes precedence.
 - `Endpoint` health checks in an `EndpointPool` keep using each endpoint's own API key.
@@ -489,7 +490,7 @@ new PerformanceClient(baseUrl, apiKey?, httpVersion?, clientWrapper?, proxy?, en
 - `clientWrapper` (HttpClientWrapper, optional): Custom HTTP client wrapper for advanced configuration
 - `proxy` (string, optional): Proxy URL to route all HTTP requests through (e.g., "http://proxy:8080")
 - `endpointPool` (EndpointPool, optional): Weighted endpoint routing with background health checks
-- `credentials` (object, optional): Has `accessToken(options)` resolving to `{ token }`, like `WorkloadIdentityCredentials` from `@basetenlabs/client`, for short-lived tokens. Cannot be combined with `apiKey`. See [Short-lived Tokens](#short-lived-tokens)
+- `credentials` (object, optional): Has `accessToken(options)` resolving to `{ token, expiresAt }`, like `WorkloadIdentityCredentials` from `@basetenlabs/client`, for short-lived tokens. Cannot be combined with `apiKey`. See [Short-lived Tokens](#short-lived-tokens)
 
 #### RequestProcessingPreference
 
