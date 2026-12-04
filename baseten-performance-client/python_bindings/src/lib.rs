@@ -21,7 +21,7 @@ use once_cell::sync::Lazy;
 use pyo3::exceptions::{PyStopAsyncIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyType};
+use pyo3::types::{PyBytes, PyString, PyType};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -887,7 +887,7 @@ impl TokenProvider {
         let token = self.callback.call0(py)?.extract::<String>(py)?;
         if token.is_empty() {
             return Err(PyValueError::new_err(
-                "token_provider returned an empty token",
+                "api_key callable returned an empty token",
             ));
         }
         let mut cached = self.cached.lock().unwrap();
@@ -1021,32 +1021,29 @@ fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> 
 #[pymethods]
 impl PerformanceClient {
     #[new]
-    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, token_provider = None))]
+    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None))]
     fn new(
-        py: Python<'_>,
         base_url: String,
-        api_key: Option<String>,
+        api_key: Option<&Bound<'_, PyAny>>,
         http_version: u8,
         client_wrapper: Option<HttpClientWrapper>,
         proxy: Option<String>,
         endpoint_pool: Option<&PyEndpointPool>,
-        token_provider: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let wrapper = client_wrapper.map(|w| w.inner);
         let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-        let api_key = if let Some(provider) = &token_provider {
-            if api_key.is_some() {
-                return Err(PyValueError::new_err(
-                    "pass either api_key or token_provider",
-                ));
+        let (api_key, token_provider) = match api_key {
+            None => (None, None),
+            Some(key) if key.is_instance_of::<PyString>() => (Some(key.extract()?), None),
+            Some(key) if key.is_callable() => {
+                // Bypass the core's environment fallback. Each batch supplies the token.
+                let provider = TokenProvider {
+                    callback: key.clone().unbind(),
+                    cached: Default::default(),
+                };
+                (Some(String::new()), Some(provider))
             }
-            if !provider.bind(py).is_callable() {
-                return Err(PyTypeError::new_err("token_provider must be callable"));
-            }
-            // Skip the environment fallback. Each call supplies its own bearer token.
-            Some(String::new())
-        } else {
-            api_key
+            Some(_) => return Err(PyTypeError::new_err("api_key must be a string or callable")),
         };
         let core_client = PerformanceClientCore::new(
             base_url,
@@ -1060,10 +1057,7 @@ impl PerformanceClient {
 
         Ok(PerformanceClient {
             core_client,
-            token_provider: token_provider.map(|callback| TokenProvider {
-                callback,
-                cached: Default::default(),
-            }),
+            token_provider,
             runtime: Arc::clone(&GLOBAL_RUNTIME),
         })
     }
@@ -1072,7 +1066,7 @@ impl PerformanceClient {
     fn api_key(&self) -> PyResult<String> {
         if self.token_provider.is_some() {
             return Err(PyValueError::new_err(
-                "this client uses token_provider and has no static api_key",
+                "this client uses a callable and has no static api_key",
             ));
         }
         Ok(self.core_client.api_key.clone())

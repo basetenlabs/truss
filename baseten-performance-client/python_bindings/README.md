@@ -37,14 +37,14 @@ advanced_client = PerformanceClient(
 ```
 ### Short-lived tokens
 
-Python accepts a synchronous `token_provider` that takes no arguments and returns a nonempty
-bearer token string. Each client caches successful lookups for 15 seconds. Use a separate client per identity.
+In Python, pass `api_key` as a string or a synchronous zero-argument callable that returns
+a nonempty bearer token string. Each client caches successful lookups for 15 seconds. Use a separate client per identity.
 Cache hits skip Python and do not extend the expiry. On a miss the provider runs
 on the calling thread. Concurrent misses can invoke it more than once. Every request,
 retry, and hedge in that batch uses the same token. With async methods, a refresh can delay
 the caller before it receives the awaitable or iterator. Provider exceptions propagate to the caller.
 
-Supply either `api_key` or `token_provider`. A per-call `primary_api_key_override` skips
+A per-call `primary_api_key_override` skips
 the provider. Endpoint pool health checks use each endpoint’s own key.
 
 To migrate from `credentials=credentials`, wrap the SDK lookup as shown below. The SDK
@@ -61,7 +61,7 @@ credentials = WorkloadIdentityCredentials(
 )
 client = PerformanceClient(
     base_url="https://model-yqv4yjjq.api.baseten.co/environments/production/sync",
-    token_provider=lambda: credentials.access_token(AccessTokenOptions()).token,
+    api_key=lambda: credentials.access_token(AccessTokenOptions()).token,
 )
 ```
 
