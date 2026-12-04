@@ -6,6 +6,7 @@ import sys
 import tarfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import click
@@ -20,6 +21,7 @@ from truss.cli.cli import (
     _extract_request_data,
     truss_cli,
 )
+from truss.cli.logs import base_watcher
 from truss.cli.utils import common
 from truss.remote.baseten.custom_types import AwsAssumeRoleInfo, OidcInfo, OidcTeamInfo
 from truss.remote.baseten.service import BasetenService
@@ -1992,6 +1994,67 @@ def test_model_logs_passes_filters():
         includes=["foo", "bar"],
         excludes=["noise"],
     )
+
+
+@pytest.mark.parametrize(
+    ("active_until", "log_at"),
+    [(0, None), (4, None), (14, 16)],
+    ids=["already-terminal", "becomes-terminal", "late-first-log"],
+)
+def test_model_logs_tail_handles_a_terminal_deployment_before_first_log(
+    monkeypatch, active_until, log_at
+):
+    elapsed = 0.0
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed >= 30:
+            raise RuntimeError("log tail kept waiting beyond the test budget")
+
+    monkeypatch.setattr(
+        base_watcher,
+        "time",
+        SimpleNamespace(monotonic=lambda: elapsed, time=lambda: elapsed, sleep=sleep),
+    )
+    monkeypatch.setattr(base_watcher.LogWatcher, "_log_hashes", set())
+    remote = Mock()
+
+    def get_deployment(*_):
+        return {
+            "status": "DEPLOYING" if elapsed < active_until else "DEPLOY_FAILED",
+            "is_development": False,
+        }
+
+    def get_logs(*_):
+        if log_at is not None and elapsed >= log_at:
+            return [
+                {"timestamp": "12000000000", "message": "last log", "replica": None}
+            ]
+        return []
+
+    remote.api.get_deployment.side_effect = get_deployment
+    remote.api.get_model_deployment_logs.side_effect = get_logs
+    runner = CliRunner(env={"TRUSS_NO_UPDATE_CHECK": "1"})
+    with patch("truss.cli.cli.RemoteFactory.create", return_value=remote):
+        result = runner.invoke(
+            truss_cli,
+            [
+                "model-logs",
+                "--remote",
+                "remote1",
+                "--model-id",
+                "m1",
+                "--deployment-id",
+                "d1",
+                "--tail",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert ("last log" in result.output) == (log_at is not None)
+    if log_at is None:
+        assert elapsed == active_until + base_watcher.FIRST_LOG_GRACE_PERIOD_SEC
 
 
 def test_model_logs_defaults_omit_filters():

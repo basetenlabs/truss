@@ -9,6 +9,8 @@ from truss.cli.utils.output import console
 from truss.remote.baseten.api import BasetenApi
 
 POLL_INTERVAL_SEC = 2
+# Let delayed log ingestion catch up when polling stops before any line appears.
+FIRST_LOG_GRACE_PERIOD_SEC = 10
 # NB(nikhil): This helps account for (1) log processing delays (2) clock skews
 CLOCK_SKEW_BUFFER_MS = 60000
 
@@ -72,12 +74,20 @@ class LogWatcher(ABC):
             if show_spinner
             else contextlib.nullcontext()
         ):
+            first_log_deadline: Optional[float] = None
             while True:
                 for log in self.poll():
                     yield log
                 if self._log_hashes:
                     break
+                if self.should_poll_again():
+                    first_log_deadline = None
+                elif first_log_deadline is None:
+                    first_log_deadline = time.monotonic() + FIRST_LOG_GRACE_PERIOD_SEC
+                elif time.monotonic() >= first_log_deadline:
+                    break
                 time.sleep(POLL_INTERVAL_SEC)
+                self.post_poll()
 
             while self.should_poll_again():
                 for log in self.poll():
