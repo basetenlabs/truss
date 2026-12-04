@@ -127,6 +127,15 @@
       "title": "BDNHotload",
       "type": "object"
     },
+    "BDNUpdatePolicy": {
+      "description": "Whether a BDN mount stays pinned or follows its tag or head.",
+      "enum": [
+        "pinned",
+        "watch"
+      ],
+      "title": "BDNUpdatePolicy",
+      "type": "string"
+    },
     "BDNVolumeMount": {
       "additionalProperties": true,
       "description": "An existing BDN volume mounted into a model container.\n\nBDN vocabulary, read off a reference like `bdn:weights/llama-8b:prod`:\n\n- A *namespace* (`weights`) groups volumes within your organization, and is\n  the unit that access grants and storage are scoped to. Names are\n  lowercase alphanumeric plus hyphens, at least two characters, and may not\n  begin with a digit; `namespaces` and `resolve` are reserved.\n- A *volume* (`llama-8b`) is one versioned collection of files. Every\n  published version is immutable and identified by its content digest.\n- A *tag* (`prod`) is a mutable, case-sensitive name pointing at one\n  version, repointed as newer versions are published. A reference carrying\n  neither tag nor digest resolves to the volume's head, its latest version.\n\n```\nbdn:\n  mounts:\n    - source: bdn:weights/llama-8b:prod\n      path: /models/llama\n```",
@@ -142,6 +151,11 @@
           "minLength": 1,
           "title": "Path",
           "type": "string"
+        },
+        "update_policy": {
+          "$ref": "#/$defs/BDNUpdatePolicy",
+          "default": "pinned",
+          "description": "Whether to keep the initially resolved version pinned or watch for updates to the source tag or head. Watching requires a source without a digest."
         },
         "include": {
           "description": "Relative glob patterns selecting files to mount; empty includes all files.",
