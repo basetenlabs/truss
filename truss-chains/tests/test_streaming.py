@@ -165,10 +165,10 @@ async def test_reading_items_without_consuming_header():
 
 
 @pytest.mark.asyncio
-async def test_reading_footer_when_none_sent():
+@pytest.mark.parametrize("items", [[], [MyDataChunk(words=["hello", "world"])]])
+async def test_reading_footer_when_none_sent(items):
     types = streaming.stream_types(item_type=MyDataChunk, footer_type=Footer)
     writer = streaming.stream_writer(types)
-    items = [MyDataChunk(words=["hello", "world"])]
     data_stream = []
     for item in items:
         data_stream.append(writer.yield_item(item))
@@ -182,6 +182,23 @@ async def test_reading_footer_when_none_sent():
     # Try to read footer, expect an error
     with pytest.raises(ValueError, match="Stream does not contain footer."):
         await reader.read_footer()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload_bytes", [0, 2])
+async def test_truncated_item_frame_is_reported_as_an_incomplete_read(payload_bytes):
+    types = streaming.stream_types(item_type=MyDataChunk)
+    writer = streaming.stream_writer(types)
+    complete_frame = writer.yield_item(MyDataChunk(words=["hello", "world"]))
+    tag_size = 5
+    truncated_frame = complete_frame[: tag_size + payload_bytes]
+    reader = streaming.stream_reader(types, to_bytes_iterator([truncated_frame]))
+
+    with pytest.raises(asyncio.IncompleteReadError) as error:
+        _ = [item async for item in reader.read_items()]
+
+    assert error.value.expected == len(complete_frame) - tag_size
+    assert error.value.partial == complete_frame[tag_size : tag_size + payload_bytes]
 
 
 @pytest.mark.asyncio
