@@ -819,17 +819,26 @@ class ModelWrapper:
         """
         await raise_if_disconnected(request, descriptor.method_name)
         fn_span = self._tracer.start_span(f"call-{descriptor.method_name}")
-        with tracing.section_as_event(
-            fn_span, descriptor.method_name, detach=True
-        ) as detached_ctx:
-            result = await self._execute_user_model_fn(inputs, request, descriptor)
+        async with deferred_semaphore_and_span(
+            self._predict_semaphore, fn_span
+        ) as get_defer_fn:
+            with tracing.section_as_event(
+                fn_span, descriptor.method_name, detach=True
+            ) as detached_ctx:
+                result = await self._execute_user_model_fn(inputs, request, descriptor)
 
-        if inspect.isgenerator(result) or inspect.isasyncgen(result):
-            return await self._handle_generator_response(
-                request, result, fn_span, detached_ctx
-            )
+            if inspect.isgenerator(result) or inspect.isasyncgen(result):
+                return await self._handle_generator_response(
+                    request, result, fn_span, detached_ctx, get_cleanup_fn=get_defer_fn
+                )
 
-        return result
+            if isinstance(result, starlette.responses.StreamingResponse):
+                # Defer the semaphore release, using a weakref on the response,
+                # mirroring `predict`: the permit is held until the response is
+                # finalized by the server.
+                weakref.finalize(result, get_defer_fn())
+
+            return result
 
     def _should_gather_generator(self, request: starlette.requests.Request) -> bool:
         # The OpenAI SDK sends an accept header for JSON even in a streaming context,

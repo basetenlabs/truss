@@ -372,6 +372,143 @@ async def test_messages_endpoint(open_ai_container_fs, helpers, connected_reques
         assert responses_resp == "responses"
 
 
+@pytest.mark.anyio
+async def test_openai_endpoints_share_predict_concurrency(
+    open_ai_container_fs, helpers, connected_request
+):
+    """All OpenAI-compatible endpoints share the predict_concurrency limit.
+
+    Regression test for basetenlabs/truss#2822: the OpenAI-compatible
+    endpoints used to run with no concurrency limit at all.
+    """
+    app_path = open_ai_container_fs / "app"
+    model_file_content = """
+import asyncio
+
+
+class Model:
+    def __init__(self):
+        self.in_flight = 0
+        self.max_in_flight = 0
+
+    async def _slow(self, name):
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(0.2)
+            return name
+        finally:
+            self.in_flight -= 1
+
+    async def predict(self, inputs):
+        return await self._slow("predict")
+
+    async def chat_completions(self, inputs):
+        return await self._slow("chat_completions")
+
+    async def completions(self, inputs):
+        return await self._slow("completions")
+
+    async def embeddings(self, inputs):
+        return await self._slow("embeddings")
+
+    async def messages(self, inputs):
+        return await self._slow("messages")
+
+    async def responses(self, inputs):
+        return await self._slow("responses")
+    """
+    with (
+        _clear_model_load_modules(),
+        helpers.sys_paths(app_path),
+        helpers.file_content(app_path / "model" / "model.py", model_file_content),
+        _change_directory(app_path),
+    ):
+        model_wrapper_module = importlib.import_module("model_wrapper")
+        model_wrapper_class = getattr(model_wrapper_module, "ModelWrapper")
+        config = yaml.safe_load((app_path / "config.yaml").read_text())
+        config.setdefault("runtime", {})["predict_concurrency"] = 1
+
+        model_wrapper = model_wrapper_class(config, sdk_trace.NoOpTracer())
+        model_wrapper.load()
+
+        t0 = time.monotonic()
+        results = await asyncio.gather(
+            model_wrapper.predict({}, connected_request),
+            model_wrapper.chat_completions({}, connected_request),
+            model_wrapper.chat_completions({}, connected_request),
+            model_wrapper.completions({}, connected_request),
+            model_wrapper.embeddings({}, connected_request),
+            model_wrapper.messages({}, connected_request),
+            model_wrapper.responses({}, connected_request),
+        )
+        elapsed = time.monotonic() - t0
+
+        assert sorted(results) == [
+            "chat_completions",
+            "chat_completions",
+            "completions",
+            "embeddings",
+            "messages",
+            "predict",
+            "responses",
+        ]
+        # Seven 0.2s calls under a limit of 1 must serialize (~1.4s total).
+        assert elapsed >= 1.2
+        assert model_wrapper._model.max_in_flight == 1
+
+
+@pytest.mark.anyio
+async def test_openai_streaming_endpoint_releases_permit_after_stream(
+    open_ai_container_fs, helpers, connected_request
+):
+    """A streaming OpenAI endpoint holds its permit until the stream ends."""
+    app_path = open_ai_container_fs / "app"
+    model_file_content = """
+import asyncio
+
+
+class Model:
+    async def predict(self, inputs):
+        return "predict"
+
+    async def chat_completions(self, inputs):
+        for i in range(3):
+            await asyncio.sleep(0.1)
+            yield str(i).encode()
+    """
+    with (
+        _clear_model_load_modules(),
+        helpers.sys_paths(app_path),
+        helpers.file_content(app_path / "model" / "model.py", model_file_content),
+        _change_directory(app_path),
+    ):
+        model_wrapper_module = importlib.import_module("model_wrapper")
+        model_wrapper_class = getattr(model_wrapper_module, "ModelWrapper")
+        config = yaml.safe_load((app_path / "config.yaml").read_text())
+        config.setdefault("runtime", {})["predict_concurrency"] = 1
+
+        model_wrapper = model_wrapper_class(config, sdk_trace.NoOpTracer())
+        model_wrapper.load()
+
+        stream = await model_wrapper.chat_completions({}, connected_request)
+        second = asyncio.create_task(
+            model_wrapper.chat_completions({}, connected_request)
+        )
+        # The stream takes ~0.3s to produce; the second call must wait for it.
+        await asyncio.sleep(0.05)
+        assert not second.done()
+
+        chunks = [chunk async for chunk in stream]
+        assert chunks == [b"0", b"1", b"2"]
+
+        # Once the producer finished, the permit is released and the second
+        # call proceeds.
+        second_stream = await asyncio.wait_for(second, timeout=5)
+        second_chunks = [chunk async for chunk in second_stream]
+        assert second_chunks == [b"0", b"1", b"2"]
+
+
 @pytest.fixture
 def generic_pydantic_app_path(truss_container_fs: Path, helpers: Any):
     truss_container_app_path = truss_container_fs / "app"

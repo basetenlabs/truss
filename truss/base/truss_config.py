@@ -1021,7 +1021,7 @@ class Runtime(custom_types.ConfigModel):
 
     predict_concurrency: int = pydantic.Field(
         default=1,
-        description="The number of concurrent requests that can run in your model's predict method. Increase this if your model supports parallelism.",
+        description="The number of concurrent requests that can run in your model's predict method and OpenAI-compatible endpoints (chat_completions, completions, embeddings, messages, responses). Increase this if your model supports parallelism.",
     )
     streaming_read_timeout: int = pydantic.Field(
         default=60, description="The timeout in seconds for streaming read operations."
