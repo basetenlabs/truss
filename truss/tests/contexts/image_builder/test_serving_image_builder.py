@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -545,6 +546,44 @@ def test_correct_hf_files_accessed_for_caching():
         files = model_files[model]["files"]
         assert "model.safetensors" in files
         assert "tokenizer_config.json" in files
+
+
+@pytest.mark.parametrize("revision", ["", "pinned-v2"])
+def test_hf_cache_plans_files_and_blobs_for_the_same_revision(tmp_path, revision):
+    repo = "example/model"
+    filename = "pinned.safetensors" if revision else "model.safetensors"
+    config = TrussConfig(
+        model_cache=ModelCache(
+            [ModelRepo(repo_id=repo, revision=revision, use_volume=False)]
+        )
+    )
+    build_path = tmp_path / "build"
+    build_path.mkdir()
+    builder = "truss.contexts.image_builder.serving_image_builder"
+
+    def list_at_revision(repo_id, revision=None):
+        assert repo_id == repo
+        return ["pinned.safetensors" if revision else "model.safetensors"]
+
+    with (
+        patch(f"{builder}.list_repo_files", side_effect=list_at_revision) as list_files,
+        patch(
+            f"{builder}.get_hf_file_metadata", return_value=SimpleNamespace(etag="etag")
+        ) as metadata,
+    ):
+        model_files, cache_files = get_files_to_model_cache_v1(
+            config, tmp_path, build_path
+        )
+
+    assert model_files[repo] == {"files": [filename], "revision": revision}
+    list_files.assert_called_once_with(repo, revision=revision or None)
+    metadata.assert_called_once_with(
+        f"https://huggingface.co/{repo}/resolve/{revision or 'main'}/{filename}"
+    )
+    assert any(
+        item.source.endswith("models--example--model/blobs/etag")
+        for item in cache_files
+    )
 
 
 @patch("truss.contexts.image_builder.serving_image_builder.GCSCache.list_files")
