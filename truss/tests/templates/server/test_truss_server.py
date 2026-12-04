@@ -145,6 +145,37 @@ def test_prediction_health_check_preserves_startup_logging(app_path):
 
 
 @pytest.mark.anyio
+async def test_model_with_empty_collection_can_load_and_serve(app_path):
+    (app_path / "model" / "model.py").write_text("""\
+class Model:
+    def __init__(self):
+        self.entries = []
+
+    def __len__(self):
+        return len(self.entries)
+
+    def load(self):
+        self.loaded = True
+
+    def predict(self, request):
+        return {"loaded": self.loaded, "entries": self.entries}
+""")
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        server_module = importlib.import_module("truss_server")
+        server = server_module.TrussServer(8080, app_path / "config.yaml")
+        server._model.load()
+        assert server._model.ready
+        transport = httpx.ASGITransport(app=server.create_application())
+
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            response = await client.post("/v1/models/model:predict", json={})
+            assert response.status_code == 200, response.text
+            assert response.json() == {"loaded": True, "entries": []}
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "endpoint, ready, healthy, succeeds",
     [
