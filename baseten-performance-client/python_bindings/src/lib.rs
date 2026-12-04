@@ -948,26 +948,12 @@ impl PerformanceClient {
     }
 }
 
-/// Keeps the Python-owned UTF-8 storage alive during detached request serialization.
-struct PythonText(PyBackedStr);
-
-impl AsRef<str> for PythonText {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl serde::Serialize for PythonText {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_ref())
-    }
-}
-
-async fn prepare_texts(texts: Vec<Py<PyString>>) -> PyResult<Vec<PythonText>> {
-    const MAX_CHUNK_ITEMS: usize = 128;
-    const TARGET_CHUNK_BYTES: usize = 256 * 1024;
+async fn prepare_texts(texts: Vec<Py<PyString>>) -> PyResult<Vec<String>> {
+    const MAX_CHUNK_ITEMS: usize = 1024;
+    const TARGET_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
     let mut prepared = Vec::with_capacity(texts.len());
+    let mut chunk = Vec::with_capacity(texts.len().min(MAX_CHUNK_ITEMS));
     let mut texts = texts.into_iter();
     while texts.len() != 0 {
         // CPython may encode a string on first access. Release the GIL before
@@ -977,13 +963,16 @@ async fn prepare_texts(texts: Vec<Py<PyString>>) -> PyResult<Vec<PythonText>> {
             for text in texts.by_ref().take(MAX_CHUNK_ITEMS) {
                 let text = PyBackedStr::try_from(text.into_bound(py))?;
                 bytes += text.len();
-                prepared.push(PythonText(text));
+                chunk.push(text);
                 if bytes >= TARGET_CHUNK_BYTES {
                     break;
                 }
             }
             Ok(())
         })?;
+        // Preserve the core client's owned-string interface. Copy the UTF-8
+        // views while detached, before preparing the next chunk.
+        prepared.extend(chunk.drain(..).map(|text| text.to_string()));
         if texts.len() != 0 {
             tokio::task::yield_now().await;
         }
@@ -991,8 +980,9 @@ async fn prepare_texts(texts: Vec<Py<PyString>>) -> PyResult<Vec<PythonText>> {
     Ok(prepared)
 }
 
-fn prepare_query(query: Py<PyString>) -> PyResult<PythonText> {
-    Python::with_gil(|py| PyBackedStr::try_from(query.into_bound(py)).map(PythonText))
+fn prepare_query(query: Py<PyString>) -> PyResult<String> {
+    let query = Python::with_gil(|py| PyBackedStr::try_from(query.into_bound(py)))?;
+    Ok(query.to_string())
 }
 
 /// Runs with the GIL held: `bytes` items are only referenced, everything else is depythonized.
@@ -1181,7 +1171,7 @@ impl PerformanceClient {
         py.allow_threads(move || {
             rt.block_on(async move {
                 let input = prepare_texts(input).await?;
-                run_with_ctrl_c(core_client.process_embeddings_with_text(
+                run_with_ctrl_c(core_client.process_embeddings_requests(
                     input,
                     model,
                     encoding_format,
@@ -1251,7 +1241,7 @@ impl PerformanceClient {
         let future = async move {
             let input = prepare_texts(input).await?;
             core_client
-                .process_embeddings_with_text(
+                .process_embeddings_requests(
                     input,
                     model,
                     encoding_format,
@@ -1295,7 +1285,7 @@ impl PerformanceClient {
             rt.block_on(async move {
                 let query = prepare_query(query)?;
                 let texts = prepare_texts(texts).await?;
-                run_with_ctrl_c(core_client.process_rerank_with_text(
+                run_with_ctrl_c(core_client.process_rerank_requests(
                     query,
                     texts,
                     raw_scores,
@@ -1339,7 +1329,7 @@ impl PerformanceClient {
             let query = prepare_query(query)?;
             let texts = prepare_texts(texts).await?;
             core_client
-                .process_rerank_with_text(
+                .process_rerank_requests(
                     query,
                     texts,
                     raw_scores,
@@ -1382,7 +1372,7 @@ impl PerformanceClient {
         py.allow_threads(move || {
             rt.block_on(async move {
                 let inputs = prepare_texts(inputs).await?;
-                run_with_ctrl_c(core_client.process_classify_with_text(
+                run_with_ctrl_c(core_client.process_classify_requests(
                     inputs,
                     model,
                     raw_scores,
@@ -1421,7 +1411,7 @@ impl PerformanceClient {
         let future = async move {
             let inputs = prepare_texts(inputs).await?;
             core_client
-                .process_classify_with_text(
+                .process_classify_requests(
                     inputs,
                     model,
                     raw_scores,
