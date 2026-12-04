@@ -113,6 +113,32 @@ def test_calc_truss_patch_add_under_new_directory(custom_model_truss_dir: Path):
     )
 
 
+def test_calc_and_apply_when_model_file_becomes_directory(
+    custom_model_truss_dir: Path, tmp_path: Path
+):
+    local_helpers = custom_model_truss_dir / "model" / "helpers"
+    local_helpers.write_text("original model data")
+    previous_signature = calc_truss_signature(custom_model_truss_dir)
+
+    deployed_model = tmp_path / "deployed" / "model"
+    deployed_model.mkdir(parents=True)
+    (deployed_model / "model.py").touch()
+    (deployed_model / "helpers").write_text("original model data")
+
+    local_helpers.unlink()
+    local_helpers.mkdir()
+    (local_helpers / "README.md").write_text("new model helpers")
+
+    patches = calc_truss_patch(custom_model_truss_dir, previous_signature)
+    assert patches is not None
+    for patch in patches:
+        apply_code_patch(
+            deployed_model, Patch.from_dict(patch.to_dict()).body, logging.getLogger()
+        )
+
+    assert (deployed_model / "helpers" / "README.md").read_text() == "new model helpers"
+
+
 def test_calc_truss_patch_remove_file(custom_model_truss_dir: Path):
     prev_sign = calc_truss_signature(custom_model_truss_dir)
     (custom_model_truss_dir / "model" / "model.py").unlink()
