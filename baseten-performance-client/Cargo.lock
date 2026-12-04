@@ -258,7 +258,6 @@ dependencies = [
 name = "baseten_performance_client"
 version = "0.1.23"
 dependencies = [
- "async-trait",
  "baseten_performance_client_core",
  "bytes",
  "futures",

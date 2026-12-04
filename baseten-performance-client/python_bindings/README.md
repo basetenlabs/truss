@@ -37,34 +37,31 @@ advanced_client = PerformanceClient(
 ```
 ### Short-lived tokens
 
-Short-lived credentials, such as Baseten access tokens obtained through workload identity
-federation, can expire while a long-running client is still in use. Instead of an API key, pass
-`credentials`: an object shaped like `baseten.client.Credentials`, such as
-`WorkloadIdentityCredentials` from the `baseten` package. Its synchronous `access_token(options)`
-is called from a worker thread before every HTTP attempt, and the result's `.token` is sent as
-`Authorization: Bearer <token>`. The SDK's credentials cache the token and refresh it before it
-expires. This package does not depend on the SDK; any object with the same method works.
+Python accepts a synchronous `token_provider` that takes no arguments and returns a nonempty
+bearer token string. Each client caches successful lookups for 15 seconds. Use a separate client per identity.
+Cache hits skip Python and do not extend the expiry. On a miss the provider runs
+on the calling thread. Concurrent misses can invoke it more than once. Every request,
+retry, and hedge in that batch uses the same token. With async methods, a refresh can delay
+the caller before it receives the awaitable or iterator. Provider exceptions propagate to the caller.
 
-- Async credentials, such as `AsyncWorkloadIdentityCredentials`, are rejected when the client is
-  created.
-- A `401` is returned as is, without retrying: on a model endpoint it can come from the model
-  itself. When Baseten refused the token, the next request passes it as `refused_token` so the
-  credentials replace it.
-- If the credentials raise, the call fails with `ValueError` without sending the request.
-- `credentials` cannot be combined with `api_key`, and the API key environment variables are not
-  read. A per-call `primary_api_key_override` still takes precedence.
-- `Endpoint` health checks in an `EndpointPool` keep using each endpoint's own API key.
+Supply either `api_key` or `token_provider`. A per-call `primary_api_key_override` skips
+the provider. Endpoint pool health checks use each endpoint’s own key.
+
+To migrate from `credentials=credentials`, wrap the SDK lookup as shown below. The SDK
+handles token caching and expiry. A 401 surfaces to the caller. Python no longer passes a
+refused token back to the SDK, so a cached token rejected before expiry can fail again.
 
 ```python
-from baseten.client import WorkloadIdentityCredentials
+from baseten.client import AccessTokenOptions, WorkloadIdentityCredentials
 from baseten_performance_client import PerformanceClient
 
+credentials = WorkloadIdentityCredentials(
+    trust_rule_id="my-trust-rule-id",
+    identity_token_file="/var/run/secrets/tokens/baseten",
+)
 client = PerformanceClient(
     base_url="https://model-yqv4yjjq.api.baseten.co/environments/production/sync",
-    credentials=WorkloadIdentityCredentials(
-        trust_rule_id="my-trust-rule-id",
-        identity_token_file="/var/run/secrets/tokens/baseten",
-    ),
+    token_provider=lambda: credentials.access_token(AccessTokenOptions()).token,
 )
 ```
 
