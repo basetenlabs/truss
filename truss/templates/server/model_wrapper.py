@@ -623,17 +623,17 @@ class ModelWrapper:
             if environment_config_filename.exists():
                 try:
                     current_mtime = os.path.getmtime(environment_config_filename)
-                    if not last_modified_time or last_modified_time != current_mtime:
+                    if last_modified_time != current_mtime:
                         environment_str = await dynamic_config_resolver.get_dynamic_config_value_async(
                             dynamic_config_resolver.ENVIRONMENT_DYNAMIC_CONFIG_KEY
                         )
                         if environment_str:
-                            last_modified_time = current_mtime
                             environment_json = json.loads(environment_str)
                             # Avoid rerunning `setup_environment` with the same environment
                             if self._environment != environment_json:
                                 await self.setup_environment(environment_json)
                                 self._environment = environment_json
+                            last_modified_time = current_mtime
                 except Exception as e:
                     self._logger.exception(
                         f"Exception while setting up environment: {str(e)}",
