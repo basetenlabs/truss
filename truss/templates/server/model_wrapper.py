@@ -1001,6 +1001,12 @@ class ModelWrapper:
         If any step fails (syntax error, missing class, etc.), the exception
         bubbles up and the live model instance is left unchanged.
         """
+        # Reload requests run on worker threads. Serialize the import and class
+        # changes so a failed reload cannot undo another request's successful swap.
+        with self._load_lock:
+            self._hot_reload_impl()
+
+    def _hot_reload_impl(self):
         model_module_dir = Path(self._config["model_module_dir"]).resolve()
 
         # Evict all user-code modules from sys.modules so that imports
@@ -1024,16 +1030,21 @@ class ModelWrapper:
         importlib.invalidate_caches()
 
         # Re-import the model module through normal import machinery so
-        # Python naturally rebuilds the package tree. If anything fails,
-        # the live model instance is left unchanged (swap hasn't happened).
+        # Python naturally rebuilds the package tree.
         try:
             model_module_name = self._config["model_module_dir"]
             model_file_stem = Path(self.model_file_name).stem
             module = importlib.import_module(f"{model_module_name}.{model_file_stem}")
 
             new_class = getattr(module, self._config["model_class_name"])
-            self._model.__class__ = new_class
-            self._maybe_model_descriptor = ModelDescriptor.from_model(self._model)
+            model = self._model
+            previous_class = type(model)
+            model.__class__ = new_class
+            try:
+                self._maybe_model_descriptor = ModelDescriptor.from_model(model)
+            except BaseException:
+                model.__class__ = previous_class
+                raise
         except Exception:
             self._logger.exception("Hot reload failed")
             raise

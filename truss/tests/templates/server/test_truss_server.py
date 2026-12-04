@@ -589,6 +589,41 @@ class Model:
         assert result["predict_count"] == 3
 
 
+@pytest.mark.anyio
+async def test_failed_hot_reload_preserves_live_model_helpers(app_path):
+    model_file = app_path / "model" / "model.py"
+    model_file.write_text("""\
+class Model:
+    def __init__(self):
+        self.label = "loaded"
+
+    def format_result(self):
+        return self.label
+
+    def predict(self, request):
+        return {"label": self.format_result()}
+""")
+
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        endpoints = _get_endpoints(app_path)
+        request = _make_connected_request()
+
+        model_file.write_text("""\
+class Model:
+    def predict(self, request, options):
+        return {"label": "invalid"}
+""")
+        response = endpoints.hot_reload(request)
+        assert response.status_code == 422
+        assert "ModelDefinitionError" in response.body.decode()
+
+        result = await endpoints.predict(
+            model_name="model", request=request, body_raw=b"{}"
+        )
+        assert result.status_code == 200
+        assert json.loads(result.body) == {"label": "loaded"}
+
+
 def _is_server_listening(port):
     # Connect-based check: only an active listener counts, so lingering
     # TIME_WAIT sockets from a just-terminated server don't flake the test.
