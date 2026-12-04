@@ -66,9 +66,15 @@ def get_max_modified_time_of_dir(path: Path) -> float:
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         max_modified_time = max(max_modified_time, os.path.getmtime(root))
         for file in files:
-            max_modified_time = max(
-                max_modified_time, os.path.getmtime(os.path.join(root, file))
-            )
+            file_path = os.path.join(root, file)
+            try:
+                modified_time = os.path.getmtime(file_path)
+            except (FileNotFoundError, NotADirectoryError):
+                if os.path.islink(file_path):
+                    # Build context copying also skips dangling symlinks.
+                    continue
+                raise
+            max_modified_time = max(max_modified_time, modified_time)
     return max_modified_time
 
 

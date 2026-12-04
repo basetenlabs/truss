@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -13,6 +14,7 @@ from truss.base.custom_types import Example
 from truss.base.errors import ContainerIsDownError, ContainerNotFoundError
 from truss.base.truss_config import map_local_to_supported_python_version
 from truss.contexts.image_builder.util import TRUSS_BASE_IMAGE_VERSION_TAG
+from truss.local.local_config_handler import LocalConfigHandler
 from truss.templates.control.control.helpers.custom_types import (
     Action,
     ModelCodePatch,
@@ -671,6 +673,37 @@ def test_truss_hash_caching_based_on_max_mod_time(
     labels3 = th._get_serving_labels()
     assert labels3 != labels
     directory_content_patcher.call_count == 2
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Symlinks require elevated privileges on Windows"
+)
+@pytest.mark.parametrize("missing_target", ["missing.py", "model.py/missing.py"])
+def test_build_serving_docker_image_skips_dangling_symlink(
+    custom_model_truss_dir, tmp_path, monkeypatch, capsys, missing_target
+):
+    model_dir = custom_model_truss_dir / "model"
+    (model_dir / "optional.py").symlink_to(missing_target)
+    (model_dir / "valid.py").symlink_to("model.py")
+    docker_client = MagicMock()
+    docker_client.image.list.return_value = []
+    monkeypatch.setattr(Docker, "client", lambda: docker_client)
+    monkeypatch.setattr(
+        LocalConfigHandler, "TRUSS_CONFIG_DIR", tmp_path / "local-state"
+    )
+
+    build_dir = tmp_path / "docker-context"
+    handle = TrussHandle(custom_model_truss_dir)
+    assert (
+        handle.build_serving_docker_image(build_dir) is docker_client.build.return_value
+    )
+
+    docker_client.build.assert_called_once()
+    assert "broken symlink" in capsys.readouterr().err
+    assert not os.path.lexists(build_dir / "model" / "optional.py")
+    assert (build_dir / "model" / "valid.py").read_bytes() == (
+        model_dir / "model.py"
+    ).read_bytes()
 
 
 @patch("truss.truss_handle.truss_handle.get_docker_urls")
