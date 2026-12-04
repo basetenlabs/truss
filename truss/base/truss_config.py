@@ -1901,7 +1901,7 @@ class TrussConfig(custom_types.ConfigModel):
             else:
                 raise ValueError(f"Expected a truss configuration file at {path}")
 
-        with path.open() as f:
+        with path.open("rb") as f:
             raw_data = safe_load_yaml_with_no_duplicates(f) or {}
         # TODO(deepakn): Remove this once we have a way to pass no_cache through the context.
         build_section = raw_data.get("build")

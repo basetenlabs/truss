@@ -1,4 +1,6 @@
 import re
+import subprocess
+import sys
 import tempfile
 from contextlib import nullcontext as does_not_raise
 from pathlib import Path
@@ -882,6 +884,33 @@ def test_from_yaml():
         result = TrussConfig.from_yaml(yaml_path)
 
         assert result.description == "this is a test"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_from_yaml_reads_unicode_under_non_utf8_locale(tmp_path, monkeypatch, encoding):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "description: 東京\nenvironment_variables:\n  LABEL: テスト\n",
+        encoding=encoding,
+    )
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
+    subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8=0",
+            "-c",
+            "from pathlib import Path\n"
+            "from sys import argv\n"
+            "from truss.base.truss_config import TrussConfig\n"
+            "config = TrussConfig.from_yaml(Path(argv[1]))\n"
+            "assert config.description == '\\u6771\\u4eac'\n"
+            "assert config.environment_variables == {'LABEL': '\\u30c6\\u30b9\\u30c8'}\n",
+            str(config_path),
+        ],
+        check=True,
+    )
 
 
 def test_from_yaml_empty():
