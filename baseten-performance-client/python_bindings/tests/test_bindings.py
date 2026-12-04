@@ -273,9 +273,7 @@ def _record_request_headers(run, rejected_tokens=(), fail_first=False, **client_
     Bearer tokens in rejected_tokens get the 401 Baseten answers a refused token with.
     """
     seen = []
-    client_kwargs.setdefault(
-        "api_key", None if "token_provider" in client_kwargs else "test-key"
-    )
+    client_kwargs.setdefault("api_key", "test-key")
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -367,7 +365,7 @@ def test_default_cache_shares_token_across_batches_and_retries():
         client.batch_post("/echo", [{}, {}, {}], preference=preference)
         client.batch_post("/echo", [{}])
 
-    seen = _record_request_headers(run, fail_first=True, token_provider=provider)
+    seen = _record_request_headers(run, fail_first=True, api_key=provider)
     assert [h["authorization"] for h in seen] == ["Bearer token-1"] * 5
     assert provider.threads == [get_ident()]
 
@@ -383,7 +381,7 @@ def test_cache_expires_and_overrides_leave_the_cached_token_intact():
         time.sleep(15)
         client.batch_post("/echo", [{}])
 
-    seen = _record_request_headers(run, token_provider=provider)
+    seen = _record_request_headers(run, api_key=provider)
     assert [h["authorization"] for h in seen] == [
         "Bearer first",
         "Bearer override",
@@ -415,7 +413,7 @@ def test_older_overlapping_lookup_cannot_replace_newer_cached_token():
             first.result(timeout=5)
         client.batch_post("/echo", [{}])
 
-    seen = _record_request_headers(run, token_provider=provider)
+    seen = _record_request_headers(run, api_key=provider)
     assert [h["authorization"] for h in seen] == [
         "Bearer newer",
         "Bearer older",
@@ -429,7 +427,7 @@ def test_override_bypasses_provider():
         client.batch_post("/echo", [{}], preference=pref)
 
     provider = _TokenProvider()
-    seen = _record_request_headers(run, token_provider=provider)
+    seen = _record_request_headers(run, api_key=provider)
     assert seen[0]["authorization"] == "Bearer override"
     assert provider.threads == []
 
@@ -445,9 +443,7 @@ def test_unauthorized_response_surfaces_without_retry():
                 "/echo", [{}], preference=RequestProcessingPreference(max_retries=2)
             )
 
-    seen = _record_request_headers(
-        run, rejected_tokens={"stale"}, token_provider=provider
-    )
+    seen = _record_request_headers(run, rejected_tokens={"stale"}, api_key=provider)
     assert [headers["authorization"] for headers in seen] == ["Bearer stale"]
 
 
@@ -464,7 +460,7 @@ def test_async_calls_share_cached_token_before_returning():
 
         asyncio.run(call())
 
-    seen = _record_request_headers(run, token_provider=provider)
+    seen = _record_request_headers(run, api_key=provider)
     assert [h["authorization"] for h in seen] == ["Bearer first"] * 5
 
 
@@ -476,7 +472,7 @@ def test_provider_exception_fails_the_call():
         with pytest.raises(RuntimeError, match="identity provider unavailable"):
             client.batch_post("/echo", [{}])
 
-    assert _record_request_headers(run, token_provider=fail) == []
+    assert _record_request_headers(run, api_key=fail) == []
 
 
 @pytest.mark.parametrize("value,error", [(None, TypeError), ("", ValueError)])
@@ -485,16 +481,12 @@ def test_invalid_token_fails_before_sending(value, error):
         with pytest.raises(error):
             client.batch_post("/echo", [{}])
 
-    assert _record_request_headers(run, token_provider=lambda: value) == []
+    assert _record_request_headers(run, api_key=lambda: value) == []
 
 
-def test_token_provider_validation():
-    with pytest.raises(ValueError, match="either api_key or token_provider"):
-        PerformanceClient(
-            "http://127.0.0.1:1", api_key="key", token_provider=lambda: "token"
-        )
-    with pytest.raises(TypeError, match="callable"):
-        PerformanceClient("http://127.0.0.1:1", token_provider="token")
-    client = PerformanceClient("http://127.0.0.1:1", token_provider=lambda: "token")
-    with pytest.raises(ValueError, match="token_provider"):
+def test_api_key_accepts_a_string_or_callable():
+    with pytest.raises(TypeError, match="string or callable"):
+        PerformanceClient("http://127.0.0.1:1", api_key=42)
+    client = PerformanceClient("http://127.0.0.1:1", lambda: "token")
+    with pytest.raises(ValueError, match="no static api_key"):
         _ = client.api_key

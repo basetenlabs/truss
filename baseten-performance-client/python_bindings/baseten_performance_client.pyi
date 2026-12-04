@@ -555,29 +555,28 @@ class PerformanceClient:
     def __init__(
         self,
         base_url: builtins.str,
-        api_key: typing.Optional[builtins.str] = None,
+        api_key: typing.Optional[
+            typing.Union[builtins.str, typing.Callable[[], builtins.str]]
+        ] = None,
         http_version: builtins.int = 1,
         client_wrapper: typing.Optional[HttpClientWrapper] = None,
         proxy: typing.Optional[builtins.str] = None,
         endpoint_pool: typing.Optional[EndpointPool] = None,
-        token_provider: typing.Optional[typing.Callable[[], builtins.str]] = None,
     ) -> None:
         """
         Initialize the sync client with the API base URL and optional API key.
 
         Args:
             base_url: The base URL of the API.
-            api_key: The API key. If not provided, environment variables will be checked.
+            api_key: A bearer string or a synchronous zero-argument callable returning one.
+                Each client caches callable results for 15 seconds. An override bypasses
+                the callable. If omitted, the client reads the key from the environment.
             http_version: Defaults to 1 for HTTP/1.1. If set to 2, uses HTTP/2.
                 Under high concurrency, HTTP/1.1 delivers better performance and is the better default choice.
             client_wrapper: Optional HttpClientWrapper instance to reuse connection pooling
                 across multiple PerformanceClient instances.
             proxy: Optional proxy URL to route all HTTP requests through (e.g., "http://proxy:8080").
             endpoint_pool: Optional EndpointPool for weighted endpoint routing and background health checks.
-            token_provider: Synchronous function returning a nonempty bearer token string.
-                Cached per client for 15 seconds. On a miss, runs on the calling thread.
-                Requests, retries, and hedges share that token. A per-call API key override
-                skips the provider. Supply either api_key or token_provider.
 
         Example:
             >>> client = PerformanceClient(base_url="https://example.api.baseten.co/sync", api_key="your_key", http_version=1)
@@ -607,7 +606,7 @@ class PerformanceClient:
     @property
     def api_key(self) -> builtins.str:
         """
-        Returns the configured API key. Raises ValueError for a client created with `token_provider`.
+        Returns the configured API key. Raises ValueError for a client created with a callable `api_key`.
 
         Example:
             >>> print(client.api_key)
