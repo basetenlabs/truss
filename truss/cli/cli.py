@@ -1,8 +1,11 @@
+import errno
 import inspect
 import json
 import os
+import shutil
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -1355,15 +1358,59 @@ def download(
         response.raw.decode_content = True
 
         if out_file:
-            with open(out_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
+            output = out_path.resolve() if overwrite else out_path
+            # Keep the previous archive usable until the download is complete.
+            with tempfile.TemporaryDirectory(dir=output.parent) as temporary_dir:
+                temporary_file = Path(temporary_dir) / "archive"
+                with temporary_file.open("wb") as f:
+                    for chunk in response.iter_content(chunk_size=8192):
+                        f.write(chunk)
+                try:
+                    _publish_downloaded_archive(temporary_file, output, overwrite)
+                except FileExistsError as exc:
+                    raise click.UsageError(
+                        f"File already exists: {out_path}. Use --overwrite to replace it."
+                    ) from exc
             console.print(f"Saved to {out_path}")
         else:
             out_path.mkdir(exist_ok=True)
             with tarfile.open(fileobj=response.raw, mode="r|*") as tar:
                 tar.extractall(path=out_path, filter="data")
             console.print(f"Extracted to {out_path}")
+
+
+def _publish_downloaded_archive(staged: Path, output: Path, overwrite: bool) -> None:
+    if overwrite:
+        if output.is_file():
+            shutil.copymode(output, staged)
+        staged.replace(output)
+        return
+
+    try:
+        os.link(staged, output)
+        return
+    except OSError as exc:
+        # Filesystems such as exFAT may refuse hard links even for a file we own.
+        if exc.errno not in (
+            errno.ENOSYS,
+            errno.ENOTSUP,
+            errno.EOPNOTSUPP,
+            errno.EPERM,
+        ) and getattr(exc, "winerror", None) not in (1, 50):
+            raise
+
+    # Reserve the name exclusively before moving the completed file into place.
+    with output.open("xb") as reservation:
+        reserved_stat = os.fstat(reservation.fileno())
+    try:
+        staged.replace(output)
+    except BaseException:
+        try:
+            if os.path.samestat(reserved_stat, output.lstat()):
+                output.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 @truss_cli.command(name="model-config")
