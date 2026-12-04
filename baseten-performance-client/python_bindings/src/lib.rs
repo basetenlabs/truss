@@ -948,41 +948,26 @@ impl PerformanceClient {
     }
 }
 
-async fn prepare_texts(texts: Vec<Py<PyString>>) -> PyResult<Vec<String>> {
-    const MAX_CHUNK_ITEMS: usize = 1024;
-    const TARGET_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+// Extracted while Python already holds the GIL. The owner keeps the UTF-8
+// storage alive so the core can read it during detached serialization.
+struct PythonText(PyBackedStr);
 
-    let mut prepared = Vec::with_capacity(texts.len());
-    let mut chunk = Vec::with_capacity(texts.len().min(MAX_CHUNK_ITEMS));
-    let mut texts = texts.into_iter();
-    while texts.len() != 0 {
-        // CPython may encode a string on first access. Release the GIL before
-        // yielding between chunks so Python threads and Tokio tasks can run.
-        Python::with_gil(|py| -> PyResult<()> {
-            let mut bytes = 0;
-            for text in texts.by_ref().take(MAX_CHUNK_ITEMS) {
-                let text = PyBackedStr::try_from(text.into_bound(py))?;
-                bytes += text.len();
-                chunk.push(text);
-                if bytes >= TARGET_CHUNK_BYTES {
-                    break;
-                }
-            }
-            Ok(())
-        })?;
-        // Preserve the core client's owned-string interface. Copy the UTF-8
-        // views while detached, before preparing the next chunk.
-        prepared.extend(chunk.drain(..).map(|text| text.to_string()));
-        if texts.len() != 0 {
-            tokio::task::yield_now().await;
-        }
+impl<'py> FromPyObject<'py> for PythonText {
+    fn extract_bound(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        obj.extract::<PyBackedStr>().map(Self)
     }
-    Ok(prepared)
 }
 
-fn prepare_query(query: Py<PyString>) -> PyResult<String> {
-    let query = Python::with_gil(|py| PyBackedStr::try_from(query.into_bound(py)))?;
-    Ok(query.to_string())
+impl AsRef<str> for PythonText {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl serde::Serialize for PythonText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_ref())
+    }
 }
 
 /// Runs with the GIL held: `bytes` items are only referenced, everything else is depythonized.
@@ -1119,7 +1104,7 @@ impl PerformanceClient {
     fn embed(
         &self,
         py: Python,
-        input: Vec<Py<PyString>>,
+        input: Vec<PythonText>,
         model: String,
         encoding_format: Option<String>,
         dimensions: Option<u32>,
@@ -1170,9 +1155,8 @@ impl PerformanceClient {
 
         py.allow_threads(move || {
             rt.block_on(run_with_ctrl_c(async move {
-                let input = prepare_texts(input).await?;
                 core_client
-                    .process_embeddings_requests(
+                    .process_embeddings_with_text(
                         input,
                         model,
                         encoding_format,
@@ -1191,7 +1175,7 @@ impl PerformanceClient {
     fn async_embed<'py>(
         &self,
         py: Python<'py>,
-        input: Vec<Py<PyString>>,
+        input: Vec<PythonText>,
         model: String,
         encoding_format: Option<String>,
         dimensions: Option<u32>,
@@ -1240,9 +1224,8 @@ impl PerformanceClient {
         let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
-            let input = prepare_texts(input).await?;
             core_client
-                .process_embeddings_requests(
+                .process_embeddings_with_text(
                     input,
                     model,
                     encoding_format,
@@ -1262,8 +1245,8 @@ impl PerformanceClient {
     fn rerank(
         &self,
         py: Python,
-        query: Py<PyString>,
-        texts: Vec<Py<PyString>>,
+        query: PythonText,
+        texts: Vec<PythonText>,
         raw_scores: bool,
         model: Option<String>,
         return_text: bool,
@@ -1284,10 +1267,8 @@ impl PerformanceClient {
 
         py.allow_threads(move || {
             rt.block_on(run_with_ctrl_c(async move {
-                let query = prepare_query(query)?;
-                let texts = prepare_texts(texts).await?;
                 core_client
-                    .process_rerank_requests(
+                    .process_rerank_with_text(
                         query,
                         texts,
                         raw_scores,
@@ -1308,8 +1289,8 @@ impl PerformanceClient {
     fn async_rerank<'py>(
         &self,
         py: Python<'py>,
-        query: Py<PyString>,
-        texts: Vec<Py<PyString>>,
+        query: PythonText,
+        texts: Vec<PythonText>,
         raw_scores: bool,
         model: Option<String>,
         return_text: bool,
@@ -1328,10 +1309,8 @@ impl PerformanceClient {
         let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
-            let query = prepare_query(query)?;
-            let texts = prepare_texts(texts).await?;
             core_client
-                .process_rerank_requests(
+                .process_rerank_with_text(
                     query,
                     texts,
                     raw_scores,
@@ -1353,7 +1332,7 @@ impl PerformanceClient {
     fn classify(
         &self,
         py: Python,
-        inputs: Vec<Py<PyString>>,
+        inputs: Vec<PythonText>,
         model: Option<String>,
         raw_scores: bool,
         truncate: bool,
@@ -1373,9 +1352,8 @@ impl PerformanceClient {
 
         py.allow_threads(move || {
             rt.block_on(run_with_ctrl_c(async move {
-                let inputs = prepare_texts(inputs).await?;
                 core_client
-                    .process_classify_requests(
+                    .process_classify_with_text(
                         inputs,
                         model,
                         raw_scores,
@@ -1394,7 +1372,7 @@ impl PerformanceClient {
     fn async_classify<'py>(
         &self,
         py: Python<'py>,
-        inputs: Vec<Py<PyString>>,
+        inputs: Vec<PythonText>,
         model: Option<String>,
         raw_scores: bool,
         truncate: bool,
@@ -1412,9 +1390,8 @@ impl PerformanceClient {
         let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
-            let inputs = prepare_texts(inputs).await?;
             core_client
-                .process_classify_requests(
+                .process_classify_with_text(
                     inputs,
                     model,
                     raw_scores,
