@@ -968,13 +968,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("BASETEN_API_KEY").expect("BASETEN_API_KEY not set");
     let base_url = "https://model-yqv4yjjq.api.baseten.co/environments/production/sync";
 
-    let client = PerformanceClientCore::new(
-        base_url,
-        Some(api_key),
-        None,  // http_version
-        None,  // client_wrapper
-        None   // proxy
-    );
+    let client = PerformanceClientCore::builder(base_url.to_string())
+        .api_key(api_key)
+        .build()?;
 
     // Embedding example
     let texts = vec!["Hello world".to_string(), "Example text".to_string()];

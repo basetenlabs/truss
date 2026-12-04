@@ -210,7 +210,7 @@ pub struct PerformanceClientCoreBuilder {
 
 impl PerformanceClientCoreBuilder {
     /// Authenticates with this API key. Without it or a token provider, the client
-    /// reads `BASETEN_API_KEY`.
+    /// reads `BASETEN_API_KEY`, then `OPENAI_API_KEY`.
     pub fn api_key(mut self, api_key: String) -> Self {
         self.api_key = Some(api_key);
         self
