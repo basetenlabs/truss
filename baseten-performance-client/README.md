@@ -107,7 +107,10 @@ const advancedClient = new PerformanceClient(baseUrlEmbed, apiKey, 2, httpWrappe
 ### Short-lived tokens
 
 Python accepts a synchronous `token_provider` that takes no arguments and returns a nonempty
-bearer token string. The client calls it once on the calling thread per batch. Every request,
+bearer token string. Each client caches successful lookups for 15 seconds by default. Cache hits skip Python
+and do not extend the expiry. Set `token_cache_ttl_s=0` for per-batch lookup, for example
+when credentials vary by caller or may expire within 15 seconds. On a miss the provider runs
+on the calling thread. Concurrent misses can invoke it more than once. Every request,
 retry, and hedge in that batch uses the same token. With async methods, a refresh can delay
 the caller before it receives the awaitable or iterator. Provider exceptions propagate to the caller.
 

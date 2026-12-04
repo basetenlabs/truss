@@ -1,6 +1,8 @@
 import asyncio
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread, get_ident
+from threading import Event, Thread, get_ident
 
 import pytest
 from baseten_performance_client import (
@@ -357,7 +359,7 @@ class _TokenProvider:
         return next(self._tokens)
 
 
-def test_tokens_are_resolved_once_per_call_including_retries():
+def test_default_cache_shares_token_across_batches_and_retries():
     provider = _TokenProvider("token-1", "token-2")
     preference = RequestProcessingPreference(max_concurrent_requests=1, max_retries=1)
 
@@ -366,10 +368,59 @@ def test_tokens_are_resolved_once_per_call_including_retries():
         client.batch_post("/echo", [{}])
 
     seen = _record_request_headers(run, fail_first=True, token_provider=provider)
-    assert [h["authorization"] for h in seen] == ["Bearer token-1"] * 4 + [
-        "Bearer token-2"
+    assert [h["authorization"] for h in seen] == ["Bearer token-1"] * 5
+    assert provider.threads == [get_ident()]
+
+
+def test_cache_expires_and_overrides_leave_the_cached_token_intact():
+    provider = _TokenProvider("first", "second")
+
+    def run(client):
+        client.batch_post("/echo", [{}])
+        pref = RequestProcessingPreference(primary_api_key_override="override")
+        client.batch_post("/echo", [{}], preference=pref)
+        client.batch_post("/echo", [{}])
+        time.sleep(1)
+        client.batch_post("/echo", [{}])
+
+    seen = _record_request_headers(run, token_provider=provider, token_cache_ttl_s=1)
+    assert [h["authorization"] for h in seen] == [
+        "Bearer first",
+        "Bearer override",
+        "Bearer first",
+        "Bearer second",
     ]
     assert provider.threads == [get_ident()] * 2
+
+
+def test_older_overlapping_lookup_cannot_replace_newer_cached_token():
+    started = Event()
+    finish = Event()
+
+    def provider():
+        if started.is_set():
+            return "newer"
+        started.set()
+        assert finish.wait(timeout=5)
+        return "older"
+
+    def run(client):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(client.batch_post, "/echo", [{}])
+            try:
+                assert started.wait(timeout=5)
+                client.batch_post("/echo", [{}])
+            finally:
+                finish.set()
+            first.result(timeout=5)
+        client.batch_post("/echo", [{}])
+
+    seen = _record_request_headers(run, token_provider=provider)
+    assert [h["authorization"] for h in seen] == [
+        "Bearer newer",
+        "Bearer older",
+        "Bearer newer",
+    ]
 
 
 def test_override_bypasses_provider():
@@ -396,7 +447,7 @@ def test_unauthorized_response_surfaces_and_next_call_gets_its_own_token():
         client.batch_post("/echo", [{}])
 
     seen = _record_request_headers(
-        run, rejected_tokens={"stale"}, token_provider=provider
+        run, rejected_tokens={"stale"}, token_provider=provider, token_cache_ttl_s=0
     )
     assert [headers["authorization"] for headers in seen] == [
         "Bearer stale",
@@ -417,7 +468,7 @@ def test_async_calls_resolve_provider_before_returning_and_keep_separate_tokens(
 
         asyncio.run(call())
 
-    seen = _record_request_headers(run, token_provider=provider)
+    seen = _record_request_headers(run, token_provider=provider, token_cache_ttl_s=0)
     assert sorted(h["authorization"] for h in seen) == (
         ["Bearer first"] * 2 + ["Bearer second"] * 3
     )

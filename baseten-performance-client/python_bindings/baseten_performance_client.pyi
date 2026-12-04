@@ -561,6 +561,8 @@ class PerformanceClient:
         proxy: typing.Optional[builtins.str] = None,
         endpoint_pool: typing.Optional[EndpointPool] = None,
         token_provider: typing.Optional[typing.Callable[[], builtins.str]] = None,
+        *,
+        token_cache_ttl_s: builtins.int = 15,
     ) -> None:
         """
         Initialize the sync client with the API base URL and optional API key.
@@ -575,9 +577,11 @@ class PerformanceClient:
             proxy: Optional proxy URL to route all HTTP requests through (e.g., "http://proxy:8080").
             endpoint_pool: Optional EndpointPool for weighted endpoint routing and background health checks.
             token_provider: Synchronous function returning a nonempty bearer token string.
-                Called once per batch on the calling thread, including for async methods.
+                Called on the calling thread on a cache miss, including for async methods.
                 Requests, retries, and hedges share that token. A per-call API key override
                 skips the provider. Supply either api_key or token_provider.
+            token_cache_ttl_s: Seconds to reuse a token across batches on this client.
+                Defaults to 15. Set to 0 to call the provider for each batch.
 
         Example:
             >>> client = PerformanceClient(base_url="https://example.api.baseten.co/sync", api_key="your_key", http_version=1)

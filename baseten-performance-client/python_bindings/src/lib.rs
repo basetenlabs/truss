@@ -25,7 +25,7 @@ use pyo3::types::{PyBytes, PyType};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 
@@ -869,10 +869,48 @@ impl RequestProcessingPreference {
     }
 }
 
+struct TokenProvider {
+    callback: Py<PyAny>,
+    ttl: Duration,
+    cached: std::sync::Mutex<Option<(Instant, String)>>,
+}
+
+impl TokenProvider {
+    fn token(&self, py: Python<'_>) -> PyResult<String> {
+        let started = Instant::now();
+        if !self.ttl.is_zero() {
+            if let Some((stored, token)) = &*self.cached.lock().unwrap() {
+                if stored.elapsed() < self.ttl {
+                    return Ok(token.clone());
+                }
+            }
+        }
+
+        // The provider can release the GIL. Run it outside the cache lock.
+        let token = self.callback.call0(py)?.extract::<String>(py)?;
+        if token.is_empty() {
+            return Err(PyValueError::new_err(
+                "token_provider returned an empty token",
+            ));
+        }
+        if !self.ttl.is_zero() {
+            let mut cached = self.cached.lock().unwrap();
+            // An overlapping lookup that started later may already have published its token.
+            if cached
+                .as_ref()
+                .map_or(true, |(stored, _)| *stored < started)
+            {
+                *cached = Some((started, token.clone()));
+            }
+        }
+        Ok(token)
+    }
+}
+
 #[pyclass]
 struct PerformanceClient {
     core_client: PerformanceClientCore,
-    token_provider: Option<Py<PyAny>>,
+    token_provider: Option<TokenProvider>,
     runtime: Arc<Runtime>,
 }
 
@@ -887,13 +925,7 @@ impl PerformanceClient {
             .unwrap_or_default();
         if preference.primary_api_key_override.is_none() {
             if let Some(provider) = &self.token_provider {
-                let token = provider.call0(py)?.extract::<String>(py)?;
-                if token.is_empty() {
-                    return Err(PyValueError::new_err(
-                        "token_provider returned an empty token",
-                    ));
-                }
-                preference.primary_api_key_override = Some(token);
+                preference.primary_api_key_override = Some(provider.token(py)?);
             }
         }
         Ok(preference)
@@ -994,7 +1026,7 @@ fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> 
 #[pymethods]
 impl PerformanceClient {
     #[new]
-    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, token_provider = None))]
+    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, token_provider = None, *, token_cache_ttl_s = 15))]
     fn new(
         py: Python<'_>,
         base_url: String,
@@ -1004,6 +1036,7 @@ impl PerformanceClient {
         proxy: Option<String>,
         endpoint_pool: Option<&PyEndpointPool>,
         token_provider: Option<Py<PyAny>>,
+        token_cache_ttl_s: u64,
     ) -> PyResult<Self> {
         let wrapper = client_wrapper.map(|w| w.inner);
         let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
@@ -1033,7 +1066,11 @@ impl PerformanceClient {
 
         Ok(PerformanceClient {
             core_client,
-            token_provider,
+            token_provider: token_provider.map(|callback| TokenProvider {
+                callback,
+                ttl: Duration::from_secs(token_cache_ttl_s),
+                cached: Default::default(),
+            }),
             runtime: Arc::clone(&GLOBAL_RUNTIME),
         })
     }
