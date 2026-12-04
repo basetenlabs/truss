@@ -57,9 +57,9 @@ static GLOBAL_RUNTIME: Lazy<Arc<Runtime>> = Lazy::new(|| {
 
 /// Run a future with Ctrl+C cancellation support.
 /// When Ctrl+C is received, the future is dropped, triggering JoinSetGuard cleanup.
-async fn run_with_ctrl_c<F, T>(future: F) -> Result<T, ClientError>
+async fn run_with_ctrl_c<F, T>(future: F) -> PyResult<T>
 where
-    F: std::future::Future<Output = Result<T, ClientError>>,
+    F: std::future::Future<Output = PyResult<T>>,
 {
     tokio::select! {
         biased;
@@ -73,7 +73,7 @@ where
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         } => {
-            Err(ClientError::Cancellation("Interrupted by Ctrl+C".to_string()))
+            Err(PyValueError::new_err("Interrupted by Ctrl+C"))
         }
 
         // Run the actual future
@@ -1169,20 +1169,21 @@ impl PerformanceClient {
         let rust_preference = self.preference_for_call(py, preference)?;
 
         py.allow_threads(move || {
-            rt.block_on(async move {
+            rt.block_on(run_with_ctrl_c(async move {
                 let input = prepare_texts(input).await?;
-                run_with_ctrl_c(core_client.process_embeddings_requests(
-                    input,
-                    model,
-                    encoding_format,
-                    dimensions,
-                    user,
-                    &rust_preference,
-                ))
-                .await
-                .map(|(response, ..)| OpenAIEmbeddingsResponse::from(response))
-                .map_err(Self::convert_core_error_to_py_err)
-            })
+                core_client
+                    .process_embeddings_requests(
+                        input,
+                        model,
+                        encoding_format,
+                        dimensions,
+                        user,
+                        &rust_preference,
+                    )
+                    .await
+                    .map(|(response, ..)| OpenAIEmbeddingsResponse::from(response))
+                    .map_err(Self::convert_core_error_to_py_err)
+            }))
         })
     }
 
@@ -1282,23 +1283,24 @@ impl PerformanceClient {
         let rust_preference = self.preference_for_call(py, preference)?;
 
         py.allow_threads(move || {
-            rt.block_on(async move {
+            rt.block_on(run_with_ctrl_c(async move {
                 let query = prepare_query(query)?;
                 let texts = prepare_texts(texts).await?;
-                run_with_ctrl_c(core_client.process_rerank_requests(
-                    query,
-                    texts,
-                    raw_scores,
-                    model,
-                    return_text,
-                    truncate,
-                    truncation_direction_owned,
-                    &rust_preference,
-                ))
-                .await
-                .map(|(response, ..)| RerankResponse::from(response))
-                .map_err(Self::convert_core_error_to_py_err)
-            })
+                core_client
+                    .process_rerank_requests(
+                        query,
+                        texts,
+                        raw_scores,
+                        model,
+                        return_text,
+                        truncate,
+                        truncation_direction_owned,
+                        &rust_preference,
+                    )
+                    .await
+                    .map(|(response, ..)| RerankResponse::from(response))
+                    .map_err(Self::convert_core_error_to_py_err)
+            }))
         })
     }
 
@@ -1370,20 +1372,21 @@ impl PerformanceClient {
         let rust_preference = self.preference_for_call(py, preference)?;
 
         py.allow_threads(move || {
-            rt.block_on(async move {
+            rt.block_on(run_with_ctrl_c(async move {
                 let inputs = prepare_texts(inputs).await?;
-                run_with_ctrl_c(core_client.process_classify_requests(
-                    inputs,
-                    model,
-                    raw_scores,
-                    truncate,
-                    truncation_direction_owned,
-                    &rust_preference,
-                ))
-                .await
-                .map(|(response, ..)| ClassificationResponse::from(response))
-                .map_err(Self::convert_core_error_to_py_err)
-            })
+                core_client
+                    .process_classify_requests(
+                        inputs,
+                        model,
+                        raw_scores,
+                        truncate,
+                        truncation_direction_owned,
+                        &rust_preference,
+                    )
+                    .await
+                    .map(|(response, ..)| ClassificationResponse::from(response))
+                    .map_err(Self::convert_core_error_to_py_err)
+            }))
         })
     }
 
@@ -1492,19 +1495,18 @@ impl PerformanceClient {
 
         py.allow_threads(move || {
             validate_raw_batch_payloads(&payloads_json).map_err(PyValueError::new_err)?;
-            let (responses, total_time) = rt
-                .block_on(run_with_ctrl_c(async move {
-                    core_client
-                        .process_batch_post_requests_with(
-                            url_path,
-                            payloads_json,
-                            &rust_preference,
-                            http_method,
-                            raw_bytes,
-                        )
-                        .await
-                }))
-                .map_err(Self::convert_core_error_to_py_err)?;
+            let (responses, total_time) = rt.block_on(run_with_ctrl_c(async move {
+                core_client
+                    .process_batch_post_requests_with(
+                        url_path,
+                        payloads_json,
+                        &rust_preference,
+                        http_method,
+                        raw_bytes,
+                    )
+                    .await
+                    .map_err(Self::convert_core_error_to_py_err)
+            }))?;
             convert_batch_responses(responses, total_time)
         })
     }
