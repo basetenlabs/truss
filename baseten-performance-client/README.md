@@ -106,41 +106,36 @@ const advancedClient = new PerformanceClient(baseUrlEmbed, apiKey, 2, httpWrappe
 
 ### Short-lived tokens
 
-Short-lived credentials, such as Baseten access tokens obtained through workload identity
-federation, can expire while a long-running client is still in use. Instead of an API key, pass
-`credentials`: an object shaped like the Baseten SDK's `Credentials`, such as
-`WorkloadIdentityCredentials`. The client sends its token as `Authorization: Bearer <token>` and
-keeps it until a minute before it expires (half its lifetime for shorter-lived tokens), then asks
-again, once for all requests waiting on it. This package does not depend on the SDK; any object
-with the same method works.
+In Python, pass `api_key` as a string or a synchronous zero-argument callable that returns
+a nonempty bearer token string. Each client caches successful lookups for 15 seconds. Use a separate client per identity.
+Cache hits skip Python and do not extend the expiry. On a miss the provider runs
+on the calling thread. Concurrent misses can invoke it more than once. Every request,
+retry, and hedge in that batch uses the same token. With async methods, a refresh can delay
+the caller before it receives the awaitable or iterator. Provider exceptions propagate to the caller.
 
-- Python calls the synchronous `access_token(options)` from a worker thread and reads `.token`
-  and `.expires_at` (a `datetime`) from the result. Async credentials, such as
-  `AsyncWorkloadIdentityCredentials`, are rejected when the client is created.
-- Node.js calls `accessToken(options)` and reads `token` and `expiresAt` (a `Date`) from the
-  resolved value.
-- A `401` is returned as is, without retrying: on a model endpoint it can come from the model
-  itself. When Baseten refused the token, the next request asks for a new one and passes the
-  refused one as `refused_token` (`refusedToken` in Node.js) so the credentials replace it.
-- If the credentials raise, the call fails without sending the request.
-- `credentials` cannot be combined with `api_key`, and the API key environment variables are not
-  read. A per-call `primary_api_key_override` still takes precedence.
-- `Endpoint` health checks in an `EndpointPool` keep using each endpoint's own API key.
+A per-call `primary_api_key_override` skips
+the provider. Endpoint pool health checks use each endpoint’s own key.
 
-Python:
+To migrate from `credentials=credentials`, wrap the SDK lookup as shown below. The SDK
+handles token caching and expiry. A 401 surfaces to the caller. Python no longer passes a
+refused token back to the SDK, so a cached token rejected before expiry can fail again.
 
 ```python
-from baseten.client import WorkloadIdentityCredentials
+from baseten.client import AccessTokenOptions, WorkloadIdentityCredentials
 from baseten_performance_client import PerformanceClient
 
+credentials = WorkloadIdentityCredentials(
+    trust_rule_id="my-trust-rule-id",
+    identity_token_file="/var/run/secrets/tokens/baseten",
+)
 client = PerformanceClient(
     base_url="https://model-yqv4yjjq.api.baseten.co/environments/production/sync",
-    credentials=WorkloadIdentityCredentials(
-        trust_rule_id="my-trust-rule-id",
-        identity_token_file="/var/run/secrets/tokens/baseten",
-    ),
+    api_key=lambda: credentials.access_token(AccessTokenOptions()).token,
 )
 ```
+
+Node.js calls `credentials.accessToken(options)` before each HTTP attempt. If Baseten
+rejects a token, the next lookup receives it in `options.refusedToken`.
 
 Node.js (`credentials` is the seventh constructor argument):
 

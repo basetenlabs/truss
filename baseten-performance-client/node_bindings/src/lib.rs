@@ -1,7 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use baseten_performance_client_core::{
-  AccessToken, BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
+  BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
   CoreClassificationResponse, CoreEmbeddingVariant, CoreOpenAIEmbeddingsResponse,
   CoreRerankResponse, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
   EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 use tokio::sync::Mutex;
 
 // Use constants from core crate - no more hardcoded values!
@@ -74,16 +73,9 @@ const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
     try {
       const options = refusedToken === undefined ? {} : { refusedToken }
       return Promise.resolve(credentials.accessToken(options)).then(
-        (accessToken) => {
-          if (typeof accessToken?.token !== 'string') {
-            return { error: `credentials.accessToken must resolve to { token: string, expiresAt: Date }, got token ${typeof accessToken?.token}` }
-          }
-          const expiresAtMs = typeof accessToken.expiresAt?.getTime === 'function' ? accessToken.expiresAt.getTime() : NaN
-          if (!Number.isFinite(expiresAtMs)) {
-            return { error: 'credentials.accessToken must resolve to { token: string, expiresAt: Date }, got no valid expiresAt' }
-          }
-          return { token: accessToken.token, expiresAtMs }
-        },
+        (accessToken) => typeof accessToken?.token === 'string'
+          ? { token: accessToken.token }
+          : { error: `credentials.accessToken must resolve to { token: string }, got ${typeof accessToken?.token}` },
         (err) => ({ error: `credentials.accessToken rejected: ${describe(err)}` }),
       )
     } catch (err) {
@@ -92,7 +84,7 @@ const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
   }
 }"#;
 
-/// Asks JS `credentials.accessToken()` on the main thread for a bearer token and its expiry.
+/// Asks JS `credentials.accessToken()` on the main thread for the bearer token of each request.
 struct JsCredentials {
   settled_access_token: ThreadsafeFunction<Option<String>, ErrorStrategy::Fatal>,
 }
@@ -119,7 +111,7 @@ impl JsCredentials {
 
 #[async_trait]
 impl TokenProvider for JsCredentials {
-  async fn token(&self, refused_token: Option<String>) -> Result<AccessToken, ClientError> {
+  async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
     let outcome: Promise<JsonValue> = self
       .settled_access_token
       .call_async(refused_token)
@@ -128,16 +120,9 @@ impl TokenProvider for JsCredentials {
     let outcome = outcome
       .await
       .map_err(|err| ClientError::Network(format!("credentials.accessToken call failed: {err}")))?;
-    let expires_at = outcome
-      .get("expiresAtMs")
-      .and_then(JsonValue::as_f64)
-      .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
-    match (outcome.get("token"), expires_at, outcome.get("error")) {
-      (Some(JsonValue::String(token)), Some(expires_at), _) => Ok(AccessToken {
-        token: token.clone(),
-        expires_at: SystemTime::UNIX_EPOCH + expires_at,
-      }),
-      (_, _, Some(JsonValue::String(error))) => {
+    match (outcome.get("token"), outcome.get("error")) {
+      (Some(JsonValue::String(token)), _) => Ok(token.clone()),
+      (_, Some(JsonValue::String(error))) => {
         Err(ClientError::Network(format!("credentials failed: {error}")))
       }
       _ => Err(ClientError::Network(format!(
@@ -732,7 +717,7 @@ impl PerformanceClient {
     proxy: Option<String>,
     endpoint_pool: Option<&EndpointPool>,
     #[napi(
-      ts_arg_type = "{ accessToken(options: { signal?: AbortSignal; refusedToken?: string }): Promise<{ token: string; expiresAt: Date }> }"
+      ts_arg_type = "{ accessToken(options: { signal?: AbortSignal; refusedToken?: string }): Promise<{ token: string }> }"
     )]
     credentials: Option<JsObject>,
   ) -> napi::Result<Self> {
