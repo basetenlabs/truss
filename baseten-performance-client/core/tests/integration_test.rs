@@ -1277,15 +1277,10 @@ fn token_provider_client(
     base_url: &str,
     provider: Arc<dyn TokenProvider>,
 ) -> PerformanceClientCore {
-    PerformanceClientCore::new_with_token_provider(
-        base_url.to_string(),
-        provider,
-        1,
-        None,
-        None,
-        None,
-    )
-    .unwrap()
+    PerformanceClientCore::builder(base_url.to_string())
+        .token_provider(provider)
+        .build()
+        .unwrap()
 }
 
 async fn post_auth(
@@ -1417,6 +1412,18 @@ async fn test_primary_api_key_override_takes_precedence_over_token_provider() {
         vec!["Bearer override"]
     );
     assert_eq!(provider.calls(), 0);
+}
+
+#[test]
+fn test_builder_rejects_both_api_key_and_token_provider() {
+    let result = PerformanceClientCore::builder("http://127.0.0.1:1".to_string())
+        .api_key("key".to_string())
+        .token_provider(Arc::new(FailingTokenProvider))
+        .build();
+
+    assert!(
+        matches!(result, Err(ClientError::InvalidParameter(ref message)) if message.contains("not both"))
+    );
 }
 
 #[tokio::test]

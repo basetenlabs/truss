@@ -158,7 +158,7 @@ const client = new PerformanceClient(
 ```
 
 Rust: implement the `TokenProvider` trait and create the client with
-`PerformanceClientCore::new_with_token_provider`.
+`PerformanceClientCore::builder(base_url).token_provider(provider).build()`.
 
 ### EndpointPool
 
