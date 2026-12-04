@@ -1178,7 +1178,7 @@ impl PerformanceClient {
         // Use provided preference or create default
         let rust_preference = self.preference_for_call(py, preference)?;
 
-        let result_from_async_task = py.allow_threads(move || {
+        py.allow_threads(move || {
             rt.block_on(async move {
                 let input = prepare_texts(input).await?;
                 run_with_ctrl_c(core_client.process_embeddings_with_text(
@@ -1190,22 +1190,10 @@ impl PerformanceClient {
                     &rust_preference,
                 ))
                 .await
+                .map(|(response, ..)| OpenAIEmbeddingsResponse::from(response))
                 .map_err(Self::convert_core_error_to_py_err)
             })
-        })?;
-
-        let (core_response, batch_durations, headers, total_time_val) = result_from_async_task;
-        let individual_times_val: Vec<f64> = batch_durations
-            .into_iter()
-            .map(|d| d.as_secs_f64())
-            .collect();
-
-        let mut api_response = OpenAIEmbeddingsResponse::from(core_response);
-        api_response.total_time = total_time_val.as_secs_f64();
-        api_response.individual_request_times = individual_times_val;
-        api_response.response_headers = headers;
-
-        Ok(api_response)
+        })
     }
 
     #[pyo3(name = "async_embed", signature = (input, model, encoding_format = None, dimensions = None, user = None, preference = None))]
@@ -1262,7 +1250,7 @@ impl PerformanceClient {
 
         let future = async move {
             let input = prepare_texts(input).await?;
-            let (core_response, batch_durations, headers, core_total_time) = core_client
+            core_client
                 .process_embeddings_with_text(
                     input,
                     model,
@@ -1272,19 +1260,8 @@ impl PerformanceClient {
                     &rust_preference,
                 )
                 .await
-                .map_err(Self::convert_core_error_to_py_err)?;
-
-            let individual_times_val: Vec<f64> = batch_durations
-                .into_iter()
-                .map(|d| d.as_secs_f64())
-                .collect();
-
-            let mut api_response = OpenAIEmbeddingsResponse::from(core_response);
-            api_response.total_time = core_total_time.as_secs_f64();
-            api_response.individual_request_times = individual_times_val;
-            api_response.response_headers = headers;
-
-            Ok(api_response)
+                .map(|(response, ..)| OpenAIEmbeddingsResponse::from(response))
+                .map_err(Self::convert_core_error_to_py_err)
         };
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)
@@ -1314,7 +1291,7 @@ impl PerformanceClient {
         // Use provided preference or create default
         let rust_preference = self.preference_for_call(py, preference)?;
 
-        let result_from_async_task = py.allow_threads(move || {
+        py.allow_threads(move || {
             rt.block_on(async move {
                 let query = prepare_query(query)?;
                 let texts = prepare_texts(texts).await?;
@@ -1329,22 +1306,10 @@ impl PerformanceClient {
                     &rust_preference,
                 ))
                 .await
+                .map(|(response, ..)| RerankResponse::from(response))
                 .map_err(Self::convert_core_error_to_py_err)
             })
-        })?;
-
-        let (core_response, batch_durations, headers, total_time_val) = result_from_async_task;
-        let individual_times_val: Vec<f64> = batch_durations
-            .into_iter()
-            .map(|d| d.as_secs_f64())
-            .collect();
-
-        let mut api_response = RerankResponse::from(core_response);
-        api_response.total_time = total_time_val.as_secs_f64();
-        api_response.individual_request_times = individual_times_val;
-        api_response.response_headers = headers;
-
-        Ok(api_response)
+        })
     }
 
     #[pyo3(name = "async_rerank", signature = (query, texts, raw_scores = false, model = None, return_text = false, truncate = false, truncation_direction = "Right", preference = None))]
@@ -1373,7 +1338,7 @@ impl PerformanceClient {
         let future = async move {
             let query = prepare_query(query)?;
             let texts = prepare_texts(texts).await?;
-            let (core_response, batch_durations, headers, core_total_time) = core_client
+            core_client
                 .process_rerank_with_text(
                     query,
                     texts,
@@ -1385,19 +1350,8 @@ impl PerformanceClient {
                     &rust_preference,
                 )
                 .await
-                .map_err(Self::convert_core_error_to_py_err)?;
-
-            let individual_times_val: Vec<f64> = batch_durations
-                .into_iter()
-                .map(|d| d.as_secs_f64())
-                .collect();
-
-            let mut api_response = RerankResponse::from(core_response);
-            api_response.total_time = core_total_time.as_secs_f64();
-            api_response.individual_request_times = individual_times_val;
-            api_response.response_headers = headers;
-
-            Ok(api_response)
+                .map(|(response, ..)| RerankResponse::from(response))
+                .map_err(Self::convert_core_error_to_py_err)
         };
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)
@@ -1425,7 +1379,7 @@ impl PerformanceClient {
         // Use provided preference or create default
         let rust_preference = self.preference_for_call(py, preference)?;
 
-        let result_from_async_task = py.allow_threads(move || {
+        py.allow_threads(move || {
             rt.block_on(async move {
                 let inputs = prepare_texts(inputs).await?;
                 run_with_ctrl_c(core_client.process_classify_with_text(
@@ -1437,22 +1391,10 @@ impl PerformanceClient {
                     &rust_preference,
                 ))
                 .await
+                .map(|(response, ..)| ClassificationResponse::from(response))
                 .map_err(Self::convert_core_error_to_py_err)
             })
-        })?;
-
-        let (core_response, batch_durations, headers, core_total_time) = result_from_async_task;
-        let individual_times_val: Vec<f64> = batch_durations
-            .into_iter()
-            .map(|d| d.as_secs_f64())
-            .collect();
-
-        let mut api_response = ClassificationResponse::from(core_response);
-        api_response.total_time = core_total_time.as_secs_f64();
-        api_response.individual_request_times = individual_times_val;
-        api_response.response_headers = headers;
-
-        Ok(api_response)
+        })
     }
 
     #[pyo3(name = "async_classify", signature = (inputs, model = None, raw_scores = false, truncate = false, truncation_direction = "Right", preference = None))]
@@ -1478,7 +1420,7 @@ impl PerformanceClient {
 
         let future = async move {
             let inputs = prepare_texts(inputs).await?;
-            let (core_response, batch_durations, headers, core_total_time) = core_client
+            core_client
                 .process_classify_with_text(
                     inputs,
                     model,
@@ -1488,19 +1430,8 @@ impl PerformanceClient {
                     &rust_preference,
                 )
                 .await
-                .map_err(Self::convert_core_error_to_py_err)?;
-
-            let individual_times_val: Vec<f64> = batch_durations
-                .into_iter()
-                .map(|d| d.as_secs_f64())
-                .collect();
-
-            let mut api_response = ClassificationResponse::from(core_response);
-            api_response.total_time = core_total_time.as_secs_f64();
-            api_response.individual_request_times = individual_times_val;
-            api_response.response_headers = headers;
-
-            Ok(api_response)
+                .map(|(response, ..)| ClassificationResponse::from(response))
+                .map_err(Self::convert_core_error_to_py_err)
         };
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)

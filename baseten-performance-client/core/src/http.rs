@@ -170,8 +170,8 @@ impl CoreRerankResponse {
 
 // --- Core Classification Structures ---
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct CoreClassifyRequest<T = String> {
-    pub inputs: Vec<Vec<T>>,
+pub struct CoreClassifyRequest<T = Vec<String>> {
+    pub inputs: Vec<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub raw_scores: bool,

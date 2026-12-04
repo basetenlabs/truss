@@ -884,15 +884,12 @@ impl PerformanceClientCore {
             .process_batched_requests(
                 batches,
                 &config,
-                move |batch| {
-                    let inputs = batch.into_iter().map(|text| vec![text]).collect();
-                    CoreClassifyRequest {
-                        inputs,
-                        model: model.clone(),
-                        raw_scores,
-                        truncate,
-                        truncation_direction: truncation_direction.clone(),
-                    }
+                move |batch| CoreClassifyRequest {
+                    inputs: batch.into_iter().map(|text| [text]).collect(),
+                    model: model.clone(),
+                    raw_scores,
+                    truncate,
+                    truncation_direction: truncation_direction.clone(),
                 },
                 endpoint_path,
                 |_results: &mut Vec<Vec<CoreClassificationResult>>, _start_index| {

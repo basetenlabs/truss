@@ -40,6 +40,7 @@ class _TextHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-First-Text", texts[0][0])
         self.end_headers()
         self.wfile.write(body)
 
@@ -78,15 +79,11 @@ async def test_text_inputs_round_trip(text_endpoint, method, async_call):
         batch_size=4, max_chars_per_request=50, max_concurrent_requests=4
     )
     options = {"preference": preference, "model": "example"}
-    if method == "rerank":
-        options.update(query="μ ≤ 1", return_text=True)
     call = getattr(client, f"async_{method}" if async_call else method)
-    if method == "embed":
-        response = call(input=texts, **options)
-    elif method == "rerank":
-        response = call(texts=texts, **options)
+    if method == "rerank":
+        response = call("μ ≤ 1", texts, return_text=True, **options)
     else:
-        response = call(inputs=texts, **options)
+        response = call(texts, **options)
     if async_call:
         response = await response
 
@@ -98,6 +95,15 @@ async def test_text_inputs_round_trip(text_endpoint, method, async_call):
         texts[5:],
     ]
     assert all(payload["model"] == "example" for _, payload in batches)
+    assert [headers["x-first-text"] for headers in response.response_headers] == [
+        "0",
+        "2",
+        "4",
+        "5",
+    ]
+    assert len(response.individual_request_times) == 4
+    assert all(duration > 0 for duration in response.individual_request_times)
+    assert response.total_time >= max(response.individual_request_times)
     if method == "rerank":
         assert all(payload["query"] == "μ ≤ 1" for _, payload in batches)
         assert all(payload["return_text"] is True for _, payload in batches)
