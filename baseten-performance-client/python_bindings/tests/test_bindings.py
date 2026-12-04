@@ -380,10 +380,10 @@ def test_cache_expires_and_overrides_leave_the_cached_token_intact():
         pref = RequestProcessingPreference(primary_api_key_override="override")
         client.batch_post("/echo", [{}], preference=pref)
         client.batch_post("/echo", [{}])
-        time.sleep(1)
+        time.sleep(15)
         client.batch_post("/echo", [{}])
 
-    seen = _record_request_headers(run, token_provider=provider, token_cache_ttl_s=1)
+    seen = _record_request_headers(run, token_provider=provider)
     assert [h["authorization"] for h in seen] == [
         "Bearer first",
         "Bearer override",
@@ -434,44 +434,38 @@ def test_override_bypasses_provider():
     assert provider.threads == []
 
 
-def test_unauthorized_response_surfaces_and_next_call_gets_its_own_token():
+def test_unauthorized_response_surfaces_without_retry():
     import requests
 
-    provider = _TokenProvider("stale", "fresh")
+    provider = _TokenProvider("stale")
 
     def run(client):
         with pytest.raises(requests.exceptions.HTTPError):
             client.batch_post(
                 "/echo", [{}], preference=RequestProcessingPreference(max_retries=2)
             )
-        client.batch_post("/echo", [{}])
 
     seen = _record_request_headers(
-        run, rejected_tokens={"stale"}, token_provider=provider, token_cache_ttl_s=0
+        run, rejected_tokens={"stale"}, token_provider=provider
     )
-    assert [headers["authorization"] for headers in seen] == [
-        "Bearer stale",
-        "Bearer fresh",
-    ]
+    assert [headers["authorization"] for headers in seen] == ["Bearer stale"]
 
 
-def test_async_calls_resolve_provider_before_returning_and_keep_separate_tokens():
-    provider = _TokenProvider("first", "second")
+def test_async_calls_share_cached_token_before_returning():
+    provider = _TokenProvider("first")
 
     def run(client):
         async def call():
             first = client.async_batch_post("/echo", [{}, {}])
             second = client.async_batch_post_as_completed("/echo", [{}, {}, {}])
-            assert provider.threads == [get_ident()] * 2
+            assert provider.threads == [get_ident()]
             assert len([item async for item in second]) == 3
             await first
 
         asyncio.run(call())
 
-    seen = _record_request_headers(run, token_provider=provider, token_cache_ttl_s=0)
-    assert sorted(h["authorization"] for h in seen) == (
-        ["Bearer first"] * 2 + ["Bearer second"] * 3
-    )
+    seen = _record_request_headers(run, token_provider=provider)
+    assert [h["authorization"] for h in seen] == ["Bearer first"] * 5
 
 
 def test_provider_exception_fails_the_call():

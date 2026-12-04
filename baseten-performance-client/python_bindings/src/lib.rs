@@ -871,18 +871,15 @@ impl RequestProcessingPreference {
 
 struct TokenProvider {
     callback: Py<PyAny>,
-    ttl: Duration,
     cached: std::sync::Mutex<Option<(Instant, String)>>,
 }
 
 impl TokenProvider {
     fn token(&self, py: Python<'_>) -> PyResult<String> {
         let started = Instant::now();
-        if !self.ttl.is_zero() {
-            if let Some((stored, token)) = &*self.cached.lock().unwrap() {
-                if stored.elapsed() < self.ttl {
-                    return Ok(token.clone());
-                }
+        if let Some((stored, token)) = &*self.cached.lock().unwrap() {
+            if stored.elapsed() < Duration::from_secs(15) {
+                return Ok(token.clone());
             }
         }
 
@@ -893,15 +890,13 @@ impl TokenProvider {
                 "token_provider returned an empty token",
             ));
         }
-        if !self.ttl.is_zero() {
-            let mut cached = self.cached.lock().unwrap();
-            // An overlapping lookup that started later may already have published its token.
-            if cached
-                .as_ref()
-                .map_or(true, |(stored, _)| *stored < started)
-            {
-                *cached = Some((started, token.clone()));
-            }
+        let mut cached = self.cached.lock().unwrap();
+        // An overlapping lookup that started later may already have published its token.
+        if cached
+            .as_ref()
+            .map_or(true, |(stored, _)| *stored < started)
+        {
+            *cached = Some((started, token.clone()));
         }
         Ok(token)
     }
@@ -1026,7 +1021,7 @@ fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> 
 #[pymethods]
 impl PerformanceClient {
     #[new]
-    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, token_provider = None, *, token_cache_ttl_s = 15))]
+    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, token_provider = None))]
     fn new(
         py: Python<'_>,
         base_url: String,
@@ -1036,7 +1031,6 @@ impl PerformanceClient {
         proxy: Option<String>,
         endpoint_pool: Option<&PyEndpointPool>,
         token_provider: Option<Py<PyAny>>,
-        token_cache_ttl_s: u64,
     ) -> PyResult<Self> {
         let wrapper = client_wrapper.map(|w| w.inner);
         let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
@@ -1068,7 +1062,6 @@ impl PerformanceClient {
             core_client,
             token_provider: token_provider.map(|callback| TokenProvider {
                 callback,
-                ttl: Duration::from_secs(token_cache_ttl_s),
                 cached: Default::default(),
             }),
             runtime: Arc::clone(&GLOBAL_RUNTIME),
