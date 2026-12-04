@@ -441,6 +441,13 @@ class ModelWrapper:
     def skip_input_parsing(self) -> bool:
         return self.model_descriptor.skip_input_parsing
 
+    def endpoint_receives_inputs(self, endpoint: MethodName) -> bool:
+        descriptor = getattr(self.model_descriptor, endpoint)
+        return descriptor is not None and descriptor.arg_config in (
+            ArgConfig.INPUTS_ONLY,
+            ArgConfig.INPUTS_AND_REQUEST,
+        )
+
     @property
     def truss_schema(self) -> Optional[TrussSchema]:
         return self.model_descriptor.truss_schema
