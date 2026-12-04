@@ -11,6 +11,10 @@ on:
       free-threaded-python:
         type: string
         default: "3.13t"
+      additional-free-threaded-python:
+        description: "Additional free-threaded interpreter on 64-bit Linux and macOS."
+        type: string
+        default: ""
       free-threaded-maturin:
         type: string
         default: "v1.8.1"
@@ -87,7 +91,7 @@ jobs:
         with:
           working-directory: ${{ inputs.folder }}
           target: ${{ matrix.platform.target }}
-          args: --release --out dist -i python${{ inputs.free-threaded-python }}
+          args: --release --out dist -i python${{ inputs.free-threaded-python }} ${{ matrix.platform.target != 'x86' && matrix.platform.target != 'armv7' && inputs.additional-free-threaded-python && format('python{0}', inputs.additional-free-threaded-python) || '' }}
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
           manylinux: auto
@@ -141,7 +145,7 @@ jobs:
         with:
           working-directory: ${{ inputs.folder }}
           target: ${{ matrix.platform.target }}
-          args: --release --out dist -i python${{ inputs.free-threaded-python }}
+          args: --release --out dist -i python${{ inputs.free-threaded-python }} ${{ matrix.platform.target != 'x86' && matrix.platform.target != 'armv7' && inputs.additional-free-threaded-python && format('python{0}', inputs.additional-free-threaded-python) || '' }}
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
           manylinux: musllinux_1_2
@@ -216,13 +220,15 @@ jobs:
         if: inputs.free-threaded-python != '3.13t'
         uses: chainguard-actions/actions-setup-python@64d43abab37098f001c33499cf9c74a158ff0cfc # v6.3.0
         with:
-          python-version: ${{ inputs.free-threaded-python }}
+          python-version: |
+            ${{ inputs.additional-free-threaded-python }}
+            ${{ inputs.free-threaded-python }}
       - name: Build free-threaded wheels
         uses: chainguard-actions/PyO3-maturin-action@23815a064f2267de38d5031b668fde459a80a7e5 # v1.51.0
         with:
           working-directory: ${{ inputs.folder }}
           target: ${{ matrix.platform.target }}
-          args: --release --out dist -i python${{ inputs.free-threaded-python }}
+          args: --release --out dist -i python${{ inputs.free-threaded-python }} ${{ inputs.additional-free-threaded-python && format('python{0}', inputs.additional-free-threaded-python) || '' }}
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
       - name: Upload wheels
