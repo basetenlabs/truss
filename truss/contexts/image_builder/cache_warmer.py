@@ -156,8 +156,7 @@ class GCSFile(RepositoryFile):
                 version="v4", expiration=datetime.timedelta(minutes=15), method="GET"
             )
         else:
-            base_url = "https://storage.googleapis.com"
-            url = f"{base_url}/{bucket_name}/{blob.name}"
+            url = blob.public_url
 
         download_file_using_b10cp(url, dst_file, self.file_name)
 
