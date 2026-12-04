@@ -567,9 +567,7 @@ jobs:
           path: baseten-performance-client/node_bindings/artifacts
 
       - name: Prepare npm packages
-        run: |
-          yarn artifacts
-          node scripts/prepare_npm_release.mjs
+        run: yarn artifacts
 
       - name: Validate optional dependencies
         run: |

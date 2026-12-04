@@ -27,6 +27,8 @@ jobs:
     uses: ./.github/workflows/build-maturin.yml
     with:
       folder: baseten-performance-client/python_bindings
+      free-threaded-python: "3.14t"
+      free-threaded-maturin: "v1.16.0"
     secrets:
       PERF_CLIENT_STAGING_ADDRESS: ${{ secrets.PERF_CLIENT_STAGING_ADDRESS }}
 
