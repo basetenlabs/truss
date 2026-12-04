@@ -1,6 +1,6 @@
 {
   "name": "@basetenlabs/performance-client-win32-ia32-msvc",
-  "version": "0.1.22",
+  "version": "0.1.23",
   "os": [
     "win32"
   ],

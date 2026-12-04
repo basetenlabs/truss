@@ -5,12 +5,12 @@ use baseten_performance_client_core::{
     CoreClassificationResponse, CoreClassificationResult, CoreEmbeddingVariant,
     CoreOpenAIEmbeddingData, CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse,
     CoreRerankResult, Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
-    EndpointPool as CoreEndpointPool, EndpointPoolConfig, HttpClientWrapper as HttpClientWrapperRs,
-    PerformanceClientCore, RequestBodyFormat, RequestCompression,
-    RequestProcessingPreference as RustRequestProcessingPreference, TokenProvider,
-    DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
-    DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS,
-    RETRY_BUDGET_PERCENTAGE,
+    EndpointPool as CoreEndpointPool, EndpointPoolConfig, HeaderMap,
+    HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore, RequestBodyFormat,
+    RequestCompression, RequestProcessingPreference as RustRequestProcessingPreference,
+    TokenProvider, DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES,
+    DEFAULT_REQUEST_TIMEOUT_S, DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE,
+    INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
 };
 
 use async_trait::async_trait;
@@ -26,6 +26,7 @@ use pyo3::types::{PyBytes, PyDict, PyType};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 
@@ -979,6 +980,40 @@ fn collect_batch_payloads(py: Python, payloads: Vec<PyObject>) -> PyResult<Vec<B
     Ok(out)
 }
 
+/// Convert ordered responses from a detached thread, holding the GIL for one item at a time.
+fn convert_batch_responses<T: serde::Serialize>(
+    responses: Vec<(T, HeaderMap, Duration)>,
+    total_time: Duration,
+) -> PyResult<BatchPostResponse> {
+    let mut response = BatchPostResponse {
+        data: Vec::with_capacity(responses.len()),
+        total_time: total_time.as_secs_f64(),
+        individual_request_times: Vec::with_capacity(responses.len()),
+        response_headers: Vec::with_capacity(responses.len()),
+    };
+    for (index, (value, headers, duration)) in responses.into_iter().enumerate() {
+        let (data, headers) = Python::with_gil(|py| -> PyResult<_> {
+            let data = pythonize::pythonize(py, &value).map_err(|error| {
+                PyValueError::new_err(format!(
+                    "Failed to pythonize response data at index {index}: {error}"
+                ))
+            })?;
+            let headers = pythonize::pythonize(py, &headers).map_err(|error| {
+                PyValueError::new_err(format!(
+                    "Failed to pythonize headers at index {index}: {error}"
+                ))
+            })?;
+            Ok((data.unbind(), headers.unbind()))
+        })?;
+        response.data.push(data);
+        response.response_headers.push(headers);
+        response
+            .individual_request_times
+            .push(duration.as_secs_f64());
+    }
+    Ok(response)
+}
+
 /// Checks that `bytes` payloads are UTF-8 JSON. Needs no GIL, so call it with the GIL released.
 fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> {
     for (idx, payload) in payloads.iter().enumerate() {
@@ -1517,63 +1552,22 @@ impl PerformanceClient {
             baseten_performance_client_core::http::HttpMethod::from_optional_str(method.as_deref())
                 .map_err(PyValueError::new_err)?;
 
-        py.allow_threads(|| validate_raw_batch_payloads(&payloads_json))
-            .map_err(PyValueError::new_err)?;
-
-        let result_from_async_task = py.allow_threads(move || {
-            rt.block_on(run_with_ctrl_c(async move {
-                core_client
-                    .process_batch_post_requests_with(
-                        url_path,
-                        payloads_json,
-                        &rust_preference,
-                        http_method,
-                        raw_bytes,
-                    )
-                    .await
-            }))
-            .map_err(Self::convert_core_error_to_py_err)
-        })?;
-
-        let (response_data_with_times_and_headers, total_time) = result_from_async_task;
-
-        let mut results_py: Vec<PyObject> =
-            Vec::with_capacity(response_data_with_times_and_headers.len());
-        let mut individual_request_times_collected: Vec<f64> =
-            Vec::with_capacity(response_data_with_times_and_headers.len());
-        let mut collected_headers_py: Vec<PyObject> =
-            Vec::with_capacity(response_data_with_times_and_headers.len());
-
-        for (idx, (json_val, headers_map, duration)) in
-            response_data_with_times_and_headers.into_iter().enumerate()
-        {
-            let py_obj_bound = pythonize::pythonize(py, &json_val).map_err(|e| {
-                PyValueError::new_err(format!(
-                    "Failed to pythonize response data at index {}: {}",
-                    idx, e
-                ))
-            })?;
-            #[allow(deprecated)]
-            results_py.push(py_obj_bound.to_object(py));
-
-            let headers_py_obj = pythonize::pythonize(py, &headers_map).map_err(|e| {
-                PyValueError::new_err(format!(
-                    "Failed to pythonize headers at index {}: {}",
-                    idx, e
-                ))
-            })?;
-            #[allow(deprecated)]
-            collected_headers_py.push(headers_py_obj.to_object(py));
-
-            individual_request_times_collected.push(duration.as_secs_f64());
-        }
-        let total_time = total_time.as_secs_f64();
-
-        Ok(BatchPostResponse {
-            data: results_py,
-            total_time,
-            individual_request_times: individual_request_times_collected,
-            response_headers: collected_headers_py,
+        py.allow_threads(move || {
+            validate_raw_batch_payloads(&payloads_json).map_err(PyValueError::new_err)?;
+            let (responses, total_time) = rt
+                .block_on(run_with_ctrl_c(async move {
+                    core_client
+                        .process_batch_post_requests_with(
+                            url_path,
+                            payloads_json,
+                            &rust_preference,
+                            http_method,
+                            raw_bytes,
+                        )
+                        .await
+                }))
+                .map_err(Self::convert_core_error_to_py_err)?;
+            convert_batch_responses(responses, total_time)
         })
     }
 
@@ -1605,7 +1599,7 @@ impl PerformanceClient {
 
         let future = async move {
             validate_raw_batch_payloads(&payloads_json).map_err(PyValueError::new_err)?;
-            let (response_data_with_times_and_headers, total_time) = core_client
+            let (responses, total_time) = core_client
                 .process_batch_post_requests_with(
                     url_path,
                     payloads_json,
@@ -1616,46 +1610,7 @@ impl PerformanceClient {
                 .await
                 .map_err(Self::convert_core_error_to_py_err)?;
 
-            Python::with_gil(|py_gil| {
-                let mut results_py: Vec<PyObject> =
-                    Vec::with_capacity(response_data_with_times_and_headers.len());
-                let mut individual_request_times_collected: Vec<f64> =
-                    Vec::with_capacity(response_data_with_times_and_headers.len());
-                let mut collected_headers_py: Vec<PyObject> =
-                    Vec::with_capacity(response_data_with_times_and_headers.len());
-
-                for (idx, (json_val, headers_map, duration)) in
-                    response_data_with_times_and_headers.into_iter().enumerate()
-                {
-                    let py_obj_bound = pythonize::pythonize(py_gil, &json_val).map_err(|e| {
-                        PyValueError::new_err(format!(
-                            "Failed to pythonize response data at index {}: {}",
-                            idx, e
-                        ))
-                    })?;
-                    #[allow(deprecated)]
-                    results_py.push(py_obj_bound.into_py(py_gil));
-
-                    let headers_py_obj =
-                        pythonize::pythonize(py_gil, &headers_map).map_err(|e| {
-                            PyValueError::new_err(format!(
-                                "Failed to pythonize headers at index {}: {}",
-                                idx, e
-                            ))
-                        })?;
-                    #[allow(deprecated)]
-                    collected_headers_py.push(headers_py_obj.to_object(py_gil));
-
-                    individual_request_times_collected.push(duration.as_secs_f64());
-                }
-
-                Ok(BatchPostResponse {
-                    data: results_py,
-                    total_time: total_time.as_secs_f64(),
-                    individual_request_times: individual_request_times_collected,
-                    response_headers: collected_headers_py,
-                })
-            })
+            convert_batch_responses(responses, total_time)
         };
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)
