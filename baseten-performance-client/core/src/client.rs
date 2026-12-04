@@ -32,6 +32,15 @@ pub struct BatchPostItem {
 /// Batch POST responses in completion order. Dropping the stream aborts pending requests.
 pub type BatchPostStream = Pin<Box<dyn Stream<Item = Result<BatchPostItem, ClientError>> + Send>>;
 
+// The same rerank query is serialized with each batch.
+struct SharedQuery<T>(Arc<T>);
+
+impl<T: serde::Serialize> serde::Serialize for SharedQuery<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(serializer)
+    }
+}
+
 /// HTTP client wrapper that supports both HTTP/1.1 and HTTP/2
 ///
 /// This enum provides a unified interface for different HTTP client implementations:
@@ -426,17 +435,17 @@ impl PerformanceClientCore {
     // Generic batch processing method - handles pre-batched requests for ALL API types
     // Uses JoinSetGuard for automatic cancellation on drop (RAII pattern)
     #[allow(clippy::too_many_arguments)]
-    async fn process_batched_requests<T, R>(
+    async fn process_batched_requests<I, T, R>(
         &self,
-        batches: Vec<Vec<String>>,
+        batches: Vec<Vec<I>>,
         config: &RequestProcessingConfig,
-        create_payload: impl Fn(Vec<String>) -> T + Send + Sync + 'static,
+        create_payload: impl Fn(Vec<I>) -> T + Send + Sync + 'static,
         endpoint_path: Arc<str>,
         adjust_indices: impl Fn(&mut R, usize) + Send + Sync + 'static,
         total_timeout: Option<Duration>,
     ) -> Result<(R, Vec<Duration>, Vec<HeaderMap>, Duration), ClientError>
     where
-        T: serde::Serialize + Clone + Send + Sync + 'static,
+        T: serde::Serialize + Send + Sync + 'static,
         R: serde::de::DeserializeOwned + Combinable + Send + 'static,
     {
         let start_time = std::time::Instant::now();
@@ -600,27 +609,40 @@ impl PerformanceClientCore {
         ))
     }
 
-    // Helper to create batches with policy and config
-    fn create_batches_with_config(
-        &self,
-        inputs: Vec<String>,
-        config: &RequestProcessingConfig,
-    ) -> Vec<Vec<String>> {
-        if let Some(max_chars) = config.max_chars_per_request {
-            let policy = SplitPolicy::max_chars_per_request(max_chars, config.batch_size);
-            inputs.split(&policy)
-        } else {
-            inputs
-                .chunks(config.batch_size)
-                .map(|chunk| chunk.to_vec())
-                .collect()
-        }
-    }
     // Core embeddings processing logic with unified interface
     // Cancellation: dropping this future will automatically abort all in-flight requests
     pub async fn process_embeddings_requests(
         &self,
         texts: Vec<String>,
+        model: String,
+        encoding_format: Option<String>,
+        dimensions: Option<u32>,
+        user: Option<String>,
+        preference: &RequestProcessingPreference,
+    ) -> Result<
+        (
+            CoreOpenAIEmbeddingsResponse,
+            Vec<Duration>,
+            Vec<HeaderMap>,
+            Duration,
+        ),
+        ClientError,
+    > {
+        self.process_embeddings_with_text(
+            texts,
+            model,
+            encoding_format,
+            dimensions,
+            user,
+            preference,
+        )
+        .await
+    }
+
+    /// Process embedding requests with text that may retain external storage.
+    pub async fn process_embeddings_with_text(
+        &self,
+        texts: Vec<impl AsRef<str> + serde::Serialize + Send + Sync + 'static>,
         model: String,
         encoding_format: Option<String>,
         dimensions: Option<u32>,
@@ -646,7 +668,11 @@ impl PerformanceClientCore {
         let mut config = self.maybe_pin_initial_endpoint(config);
         let mut span = start_call_span(&mut config, "perfclient.embed")?;
         // Create batches
-        let batches = self.create_batches_with_config(texts, &config);
+        let batches = split_texts(
+            texts.into_iter(),
+            config.batch_size,
+            config.max_chars_per_request,
+        );
 
         let endpoint_path: Arc<str> = "/v1/embeddings".into();
 
@@ -698,6 +724,32 @@ impl PerformanceClientCore {
         truncation_direction: String,
         preference: &RequestProcessingPreference,
     ) -> Result<(CoreRerankResponse, Vec<Duration>, Vec<HeaderMap>, Duration), ClientError> {
+        self.process_rerank_with_text(
+            query,
+            texts,
+            raw_scores,
+            model,
+            return_text,
+            truncate,
+            truncation_direction,
+            preference,
+        )
+        .await
+    }
+
+    /// Process rerank requests with a query and texts that may retain external storage.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn process_rerank_with_text(
+        &self,
+        query: impl serde::Serialize + Send + Sync + 'static,
+        texts: Vec<impl AsRef<str> + serde::Serialize + Send + Sync + 'static>,
+        raw_scores: bool,
+        model: Option<String>,
+        return_text: bool,
+        truncate: bool,
+        truncation_direction: String,
+        preference: &RequestProcessingPreference,
+    ) -> Result<(CoreRerankResponse, Vec<Duration>, Vec<HeaderMap>, Duration), ClientError> {
         // Create and validate config from preference
         let config = preference
             .pair_with_credential_validate_and_convert(
@@ -710,7 +762,12 @@ impl PerformanceClientCore {
         let mut span = start_call_span(&mut config, "perfclient.rerank")?;
 
         // Create batches
-        let batches = self.create_batches_with_config(texts, &config);
+        let batches = split_texts(
+            texts.into_iter(),
+            config.batch_size,
+            config.max_chars_per_request,
+        );
+        let query = Arc::new(query);
 
         let endpoint_path: Arc<str> = "/rerank".into();
 
@@ -721,7 +778,7 @@ impl PerformanceClientCore {
                 batches,
                 &config,
                 move |batch| CoreRerankRequest {
-                    query: query.clone(),
+                    query: SharedQuery(Arc::clone(&query)),
                     texts: batch,
                     model: model.clone(),
                     raw_scores,
@@ -772,6 +829,35 @@ impl PerformanceClientCore {
         ),
         ClientError,
     > {
+        self.process_classify_with_text(
+            inputs,
+            model,
+            raw_scores,
+            truncate,
+            truncation_direction,
+            preference,
+        )
+        .await
+    }
+
+    /// Process classification requests with text that may retain external storage.
+    pub async fn process_classify_with_text(
+        &self,
+        inputs: Vec<impl AsRef<str> + serde::Serialize + Send + Sync + 'static>,
+        model: Option<String>,
+        raw_scores: bool,
+        truncate: bool,
+        truncation_direction: String,
+        preference: &RequestProcessingPreference,
+    ) -> Result<
+        (
+            CoreClassificationResponse,
+            Vec<Duration>,
+            Vec<HeaderMap>,
+            Duration,
+        ),
+        ClientError,
+    > {
         // Create and validate config from preference
         let config = preference
             .pair_with_credential_validate_and_convert(
@@ -784,7 +870,11 @@ impl PerformanceClientCore {
         let mut span = start_call_span(&mut config, "perfclient.classify")?;
 
         // Create batches
-        let batches = self.create_batches_with_config(inputs, &config);
+        let batches = split_texts(
+            inputs.into_iter(),
+            config.batch_size,
+            config.max_chars_per_request,
+        );
 
         let endpoint_path: Arc<str> = "/predict".into();
 
@@ -795,8 +885,7 @@ impl PerformanceClientCore {
                 batches,
                 &config,
                 move |batch| {
-                    // Convert each string to Vec<String> as expected by the API
-                    let inputs: Vec<Vec<String>> = batch.into_iter().map(|s| vec![s]).collect();
+                    let inputs = batch.into_iter().map(|text| vec![text]).collect();
                     CoreClassifyRequest {
                         inputs,
                         model: model.clone(),

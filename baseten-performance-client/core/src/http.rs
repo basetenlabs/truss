@@ -74,8 +74,8 @@ fn default_response_headers() -> Vec<HeaderMap> {
 
 // --- Core OpenAI Compatible Structures ---
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct CoreOpenAIEmbeddingsRequest {
-    pub input: Vec<String>,
+pub struct CoreOpenAIEmbeddingsRequest<T = String> {
+    pub input: Vec<T>,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding_format: Option<String>,
@@ -122,13 +122,13 @@ pub struct CoreOpenAIEmbeddingsResponse {
 
 // --- Core Rerank Structures ---
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct CoreRerankRequest {
-    pub query: String,
+pub struct CoreRerankRequest<T = String, Q = String> {
+    pub query: Q,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub raw_scores: bool,
     pub return_text: bool,
-    pub texts: Vec<String>,
+    pub texts: Vec<T>,
     pub truncate: bool,
     pub truncation_direction: String,
 }
@@ -170,8 +170,8 @@ impl CoreRerankResponse {
 
 // --- Core Classification Structures ---
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct CoreClassifyRequest {
-    pub inputs: Vec<Vec<String>>,
+pub struct CoreClassifyRequest<T = String> {
+    pub inputs: Vec<Vec<T>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub raw_scores: bool,
