@@ -50,7 +50,9 @@ where
     let customer_request_id_header = customer_request_id.to_string();
     let compression = config.compression;
     let format = config.request_body_format;
-    let body = encode_bytes(serialize_request_body(&payload, format)?, compression).await?;
+    let body = serialize_request_body(&payload, format)?;
+    drop(payload);
+    let body = encode_bytes(body, compression).await?;
     let response = send_request_with_retry(&request_suffix, config, |attempt_url, token| {
         let mut request_builder = client
             .post(attempt_url)
