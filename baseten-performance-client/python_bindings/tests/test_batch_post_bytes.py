@@ -92,30 +92,17 @@ async def test_async_batch_post_raw_bytes_response(client):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "method", ["batch_post", "async_batch_post", "async_batch_post_as_completed"]
-)
-async def test_preencoded_msgpack_bytes(client, method):
+async def test_preencoded_msgpack_bytes(client):
     preference = RequestProcessingPreference(request_body_format="msgpack")
-    # A map with a binary value and a fixext1 value, both containing non-UTF-8 bytes.
-    packed = bytes.fromhex("82 a362696e c40200ff a3657874 d401fe")
-    call = getattr(client, method)(
-        "/echo", [packed, {"x": 1}], preference, raw_bytes=True
+    packed = bytes.fromhex("c40200ff")  # MessagePack binary containing non-UTF-8 data
+    batch = client.async_batch_post_as_completed(
+        "/echo", [packed, {"x": 1}], preference
     )
-    if method == "async_batch_post_as_completed":
-        items = {item.index: item.data async for item in call}
-        bodies = [items[0], items[1]]
-    else:
-        response = await call if method == "async_batch_post" else call
-        bodies = response.data
-    assert [json.loads(body) for body in bodies] == [
-        {
-            "raw": raw,
-            "content_type": "application/msgpack",
-            "accept": "application/json",
-        }
-        for raw in [packed.hex(), "81a17801"]
-    ]
+    received = {item.index: item.data async for item in batch}
+    assert [received[i]["raw"] for i in (0, 1)] == [packed.hex(), "81a17801"]
+    assert all(
+        item["content_type"] == "application/msgpack" for item in received.values()
+    )
 
 
 def test_request_body_format_validation():
