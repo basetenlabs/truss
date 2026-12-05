@@ -15,13 +15,14 @@ use baseten_performance_client_core::{
 
 use baseten_performance_client_core::http_client::BatchPayload;
 use futures::stream::{self, AbortHandle, Abortable, StreamExt, TryStreamExt};
-use ndarray::Array2;
+use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2};
 use once_cell::sync::Lazy;
 use pyo3::exceptions::{PyStopAsyncIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
 use pyo3::types::{PyBytes, PyString, PyType};
+use pyo3::IntoPyObjectExt;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -99,11 +100,10 @@ struct OpenAIEmbeddingData {
 #[pymethods]
 impl OpenAIEmbeddingData {
     #[getter]
-    #[allow(deprecated)]
-    fn embedding(&self, py: Python) -> PyObject {
+    fn embedding(&self, py: Python) -> PyResult<Py<PyAny>> {
         match &self.embedding_internal {
-            CoreEmbeddingVariant::Base64(s) => s.to_object(py),
-            CoreEmbeddingVariant::FloatVector(v) => v.to_object(py),
+            CoreEmbeddingVariant::Base64(s) => s.into_py_any(py),
+            CoreEmbeddingVariant::FloatVector(v) => v.into_py_any(py),
         }
     }
 }
@@ -214,14 +214,13 @@ impl OpenAIEmbeddingsResponse {
             .map_err(|e| {
                 PyValueError::new_err(format!("Failed to create ndarray from embeddings: {}", e))
             })?;
-        #[allow(deprecated)]
         Ok(array.into_pyarray(py))
     }
 }
 
 // --- Rerank Response Types ---
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 struct RerankResult {
     #[pyo3(get)]
     index: usize,
@@ -285,7 +284,7 @@ impl RerankResponse {
 
 // --- Classification Response Types ---
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 struct ClassificationResult {
     #[pyo3(get)]
     label: String,
@@ -351,17 +350,17 @@ impl ClassificationResponse {
 // --- Batch Post Response Types ---
 #[pyclass(get_all)]
 struct BatchPostResponse {
-    data: Vec<PyObject>,
+    data: Vec<Py<PyAny>>,
     total_time: f64,
     individual_request_times: Vec<f64>,
-    response_headers: Vec<PyObject>,
+    response_headers: Vec<Py<PyAny>>,
 }
 
 /// One completed request from an asynchronous batch POST.
 #[pyclass(get_all)]
 struct BatchPostItem {
     index: usize,
-    data: PyObject,
+    data: Py<PyAny>,
     response_headers: std::collections::HashMap<String, String>,
     duration: f64,
 }
@@ -396,7 +395,7 @@ impl AsyncBatchPostIterator {
                 .await
                 .ok_or_else(|| PyStopAsyncIteration::new_err(()))?
                 .map_err(PerformanceClient::convert_core_error_to_py_err)?;
-            let response = Python::with_gil(|py| -> PyResult<_> {
+            let response = Python::attach(|py| -> PyResult<_> {
                 let data = pythonize::pythonize(py, &item.data)
                     .map_err(|error| {
                         PyValueError::new_err(format!(
@@ -431,7 +430,7 @@ impl AsyncBatchPostIterator {
     }
 }
 
-#[pyclass(name = "HttpClientWrapper")]
+#[pyclass(from_py_object, name = "HttpClientWrapper")]
 #[derive(Clone)]
 struct HttpClientWrapper {
     inner: Arc<HttpClientWrapperRs>,
@@ -452,7 +451,7 @@ impl HttpClientWrapper {
     }
 }
 
-#[pyclass(name = "Endpoint")]
+#[pyclass(from_py_object, name = "Endpoint")]
 #[derive(Clone)]
 struct PyEndpoint {
     inner: CoreEndpoint,
@@ -554,7 +553,7 @@ impl PyEndpointPool {
 /// User-facing configuration for request processing with budget percentages.
 /// CancellationToken for cancelling async operations
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 pub struct CancellationToken {
     inner: CoreCancellationToken,
 }
@@ -582,7 +581,7 @@ impl CancellationToken {
 
 /// Explicit caller-owned W3C parent context.
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 pub struct TraceContext {
     #[pyo3(get)]
     pub traceparent: String,
@@ -952,9 +951,11 @@ impl PerformanceClient {
 // storage alive so the core can read it during detached serialization.
 struct PythonText(PyBackedStr);
 
-impl<'py> FromPyObject<'py> for PythonText {
-    fn extract_bound(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
-        obj.extract::<PyBackedStr>().map(Self)
+impl FromPyObject<'_, '_> for PythonText {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        PyBackedStr::extract(obj).map(Self)
     }
 }
 
@@ -971,11 +972,11 @@ impl serde::Serialize for PythonText {
 }
 
 /// Runs with the GIL held: `bytes` items are only referenced, everything else is depythonized.
-fn collect_batch_payloads(py: Python, payloads: Vec<PyObject>) -> PyResult<Vec<BatchPayload>> {
+fn collect_batch_payloads(py: Python, payloads: Vec<Py<PyAny>>) -> PyResult<Vec<BatchPayload>> {
     let mut out = Vec::with_capacity(payloads.len());
     for (idx, py_obj) in payloads.into_iter().enumerate() {
         let bound_obj = py_obj.bind(py);
-        out.push(match bound_obj.downcast::<PyBytes>() {
+        out.push(match bound_obj.cast::<PyBytes>() {
             // No copy: the request body borrows the Python bytes object and keeps it alive.
             Ok(bytes) => {
                 BatchPayload::Raw(bytes::Bytes::from_owner(PyBackedBytes::from(bytes.clone())))
@@ -1003,7 +1004,7 @@ fn convert_batch_responses<T: serde::Serialize>(
         response_headers: Vec::with_capacity(responses.len()),
     };
     for (index, (value, headers, duration)) in responses.into_iter().enumerate() {
-        let (data, headers) = Python::with_gil(|py| -> PyResult<_> {
+        let (data, headers) = Python::attach(|py| -> PyResult<_> {
             let data = pythonize::pythonize(py, &value).map_err(|error| {
                 PyValueError::new_err(format!(
                     "Failed to pythonize response data at index {index}: {error}"
@@ -1159,7 +1160,7 @@ impl PerformanceClient {
         // Use provided preference or create default
         let rust_preference = self.preference_for_call(py, preference)?;
 
-        py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(run_with_ctrl_c(async move {
                 core_client
                     .process_embeddings_with_text(
@@ -1271,7 +1272,7 @@ impl PerformanceClient {
         // Use provided preference or create default
         let rust_preference = self.preference_for_call(py, preference)?;
 
-        py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(run_with_ctrl_c(async move {
                 core_client
                     .process_rerank_with_text(
@@ -1356,7 +1357,7 @@ impl PerformanceClient {
         // Use provided preference or create default
         let rust_preference = self.preference_for_call(py, preference)?;
 
-        py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(run_with_ctrl_c(async move {
                 core_client
                     .process_classify_with_text(
@@ -1418,7 +1419,7 @@ impl PerformanceClient {
     fn batch_system_one(
         &self,
         py: Python,
-        requests: Vec<PyObject>,
+        requests: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
     ) -> PyResult<BatchPostResponse> {
         self.batch_post(
@@ -1436,7 +1437,7 @@ impl PerformanceClient {
     fn async_batch_system_one<'py>(
         &self,
         py: Python<'py>,
-        requests: Vec<PyObject>,
+        requests: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.async_batch_post(
@@ -1454,7 +1455,7 @@ impl PerformanceClient {
         &self,
         py: Python,
         url_path: String,
-        payloads: Vec<PyObject>,
+        payloads: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
         method: Option<String>,
         raw_bytes: bool,
@@ -1476,7 +1477,7 @@ impl PerformanceClient {
             baseten_performance_client_core::http::HttpMethod::from_optional_str(method.as_deref())
                 .map_err(PyValueError::new_err)?;
 
-        py.allow_threads(move || {
+        py.detach(move || {
             validate_raw_batch_payloads(
                 &payloads_json,
                 rust_preference.request_body_format.unwrap_or_default(),
@@ -1503,7 +1504,7 @@ impl PerformanceClient {
         &self,
         py: Python<'py>,
         url_path: String,
-        payloads: Vec<PyObject>,
+        payloads: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
         method: Option<String>,
         raw_bytes: bool,
@@ -1553,7 +1554,7 @@ impl PerformanceClient {
         &self,
         py: Python<'_>,
         url_path: String,
-        payloads: Vec<PyObject>,
+        payloads: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
         method: Option<String>,
         raw_bytes: bool,
@@ -1593,7 +1594,7 @@ impl PerformanceClient {
     }
 }
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn baseten_performance_client(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PerformanceClient>()?;
     m.add_class::<HttpClientWrapper>()?;
