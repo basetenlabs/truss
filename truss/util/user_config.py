@@ -265,7 +265,7 @@ class _StateWrapper:
         yanked_versions = [
             packaging.version.Version(version)
             for version, files in data["releases"].items()
-            if any(file.get("yanked", False) for file in files)
+            if files and all(file.get("yanked", False) for file in files)
         ]
         self._state.version_info = VersionInfo(
             latest_version=latest_version,
