@@ -100,7 +100,7 @@ where
 /// One batch_post request body.
 pub enum BatchPayload {
     Json(serde_json::Value),
-    /// Already encoded JSON. Reused in JSON mode, or transcoded in MessagePack mode.
+    /// Body already encoded in the configured request format.
     Raw(bytes::Bytes),
 }
 
@@ -214,14 +214,6 @@ pub(crate) async fn send_http_request_with_headers(
     let format = config.request_body_format;
     let body = if method.has_body() {
         let bytes = match payload {
-            BatchPayload::Raw(body) if format == RequestBodyFormat::MessagePack => {
-                let value: serde_json::Value = serde_json::from_slice(&body).map_err(|error| {
-                    ClientError::Serialization(format!(
-                        "Failed to parse JSON request bytes for MessagePack: {error}"
-                    ))
-                })?;
-                serialize_request_body(&value, format)?
-            }
             BatchPayload::Raw(body) => body,
             BatchPayload::Json(value) => serialize_request_body(&value, format)?,
         };

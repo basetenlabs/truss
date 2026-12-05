@@ -1025,8 +1025,14 @@ fn convert_batch_responses<T: serde::Serialize>(
     Ok(response)
 }
 
-/// Checks that `bytes` payloads are UTF-8 JSON. Needs no GIL, so call it with the GIL released.
-fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> {
+/// Validate encoded JSON without the GIL. MessagePack bytes are supplied ready to send.
+fn validate_raw_batch_payloads(
+    payloads: &[BatchPayload],
+    format: RequestBodyFormat,
+) -> Result<(), String> {
+    if format == RequestBodyFormat::MessagePack {
+        return Ok(());
+    }
     for (idx, payload) in payloads.iter().enumerate() {
         if let BatchPayload::Raw(bytes) = payload {
             std::str::from_utf8(bytes)
@@ -1471,7 +1477,11 @@ impl PerformanceClient {
                 .map_err(PyValueError::new_err)?;
 
         py.allow_threads(move || {
-            validate_raw_batch_payloads(&payloads_json).map_err(PyValueError::new_err)?;
+            validate_raw_batch_payloads(
+                &payloads_json,
+                rust_preference.request_body_format.unwrap_or_default(),
+            )
+            .map_err(PyValueError::new_err)?;
             let (responses, total_time) = rt.block_on(run_with_ctrl_c(async move {
                 core_client
                     .process_batch_post_requests_with(
@@ -1515,7 +1525,11 @@ impl PerformanceClient {
                 .map_err(PyValueError::new_err)?;
 
         let future = async move {
-            validate_raw_batch_payloads(&payloads_json).map_err(PyValueError::new_err)?;
+            validate_raw_batch_payloads(
+                &payloads_json,
+                rust_preference.request_body_format.unwrap_or_default(),
+            )
+            .map_err(PyValueError::new_err)?;
             let (responses, total_time) = core_client
                 .process_batch_post_requests_with(
                     url_path,
@@ -1555,7 +1569,11 @@ impl PerformanceClient {
             baseten_performance_client_core::HttpMethod::from_optional_str(method.as_deref())
                 .map_err(PyValueError::new_err)?;
         let batch = stream::once(async move {
-            validate_raw_batch_payloads(&payloads).map_err(ClientError::InvalidParameter)?;
+            validate_raw_batch_payloads(
+                &payloads,
+                preference.request_body_format.unwrap_or_default(),
+            )
+            .map_err(ClientError::InvalidParameter)?;
             client.process_batch_post_as_completed(
                 url_path,
                 payloads,

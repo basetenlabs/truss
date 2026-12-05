@@ -158,7 +158,11 @@ The batch_post method is generic. It can be used to send POST requests to any UR
 Requests use JSON by default. For an endpoint that accepts MessagePack, pass
 `RequestProcessingPreference(request_body_format="msgpack")`. The client sets
 `Content-Type: application/msgpack` and handles response negotiation separately.
-Pre-serialized JSON bytes are converted to MessagePack when this option is enabled.
+In MessagePack mode, pass a Python object for the client to encode, or pass
+already packed bytes such as `msgpack.packb(payload, use_bin_type=True)`. The
+client sends byte payloads as supplied, including MessagePack binary and extension
+values. If you previously passed JSON bytes in this mode, pass the original
+Python object or encode it as MessagePack first.
 
 #### Synchronous Batch POST
 ```python
@@ -188,7 +192,7 @@ for i, (resp_data, headers, time_taken) in enumerate(zip(response_obj.data, resp
 
 #### Pre-encoded JSON payloads
 
-A payload can also be `bytes` holding UTF-8 JSON. The client sends those bytes unchanged, byte for byte, and skips the Python-to-JSON conversion, which otherwise runs while holding the GIL. Use this for large payloads that you already hold as bytes or encode elsewhere. `bytes` and regular objects can be mixed in one call; invalid JSON raises `ValueError`.
+In the default JSON mode, a payload can also be `bytes` holding UTF-8 JSON. The client sends those bytes unchanged, byte for byte, and skips the Python-to-JSON conversion, which otherwise runs while holding the GIL. Use this for large payloads that you already hold as bytes or encode elsewhere. `bytes` and regular objects can be mixed in one call; invalid JSON raises `ValueError`.
 
 ```python
 import orjson
