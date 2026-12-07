@@ -19,6 +19,7 @@ from _truss_common.schema import TrussSchema
 from _truss_shared import log_config, serialization
 from _truss_shared.log_config import chain_request_id_context, request_id_context
 from _truss_shared.secrets_resolver import SecretsResolver
+from _truss_shared.zstd_middleware import ZstdMiddleware
 from fastapi import (
     Depends,
     FastAPI,
@@ -558,6 +559,7 @@ class TrussServer:
                 exc: errors.exception_handler for exc in errors.HANDLED_EXCEPTIONS
             },
         )
+        app.add_middleware(ZstdMiddleware)
         # Above `exception_handlers` only triggers on exact exception classes.
         # This here is a fallback to add our custom headers in all other cases.
         app.add_exception_handler(Exception, errors.exception_handler)

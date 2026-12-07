@@ -16,6 +16,7 @@ import psutil
 import pytest
 import requests
 import websockets
+import zstandard
 from prometheus_client.parser import text_string_to_metric_families
 
 PATCH_PING_MAX_DELAY_SECS = 3
@@ -128,6 +129,42 @@ class Model:
 
 
 @pytest.mark.integration
+def test_zstd_responses_with_and_without_live_reload(
+    control_server: ControlServerDetails,
+):
+    _patch(
+        """
+class Model:
+    def predict(self, model_input):
+        return model_input
+""",
+        control_server,
+    )
+    payload = {"text": "hello world" * 8192}
+
+    for port in (
+        control_server.control_server_port,
+        control_server.inference_server_port,
+    ):
+        url = f"http://localhost:{port}/v1/models/model:predict"
+        plain = requests.post(
+            url, headers={"Accept-Encoding": "zstd;q=0"}, json=payload
+        )
+        assert plain.json() == payload
+        assert "content-encoding" not in plain.headers
+        assert "accept-encoding" in plain.headers["vary"].lower()
+
+        with requests.post(
+            url, headers={"Accept-Encoding": "zstd"}, json=payload, stream=True
+        ) as response:
+            assert response.status_code == 200
+            assert response.headers["content-encoding"] == "zstd"
+            compressed = response.raw.read(decode_content=False)
+            assert int(response.headers["content-length"]) == len(compressed)
+            assert zstandard.ZstdDecompressor().decompress(compressed) == plain.content
+
+
+@pytest.mark.integration
 def test_truss_control_server_stream(control_server: ControlServerDetails):
     # Patch to identity code
     stream_model_code = """
@@ -135,16 +172,22 @@ class Model:
     def predict(self, model_input):
         def inner():
             for i in range(5):
-                yield str(i)
+                yield str(i) * 2048
         return inner()
 """
 
     ctrl_url = f"http://localhost:{control_server.control_server_port}"
     _patch(stream_model_code, control_server)
 
-    resp = requests.post(f"{ctrl_url}/v1/models/model:predict", json={}, stream=True)
+    resp = requests.post(
+        f"{ctrl_url}/v1/models/model:predict",
+        headers={"Accept-Encoding": "zstd"},
+        json={},
+        stream=True,
+    )
     assert resp.headers.get("transfer-encoding") == "chunked"
-    assert resp.content == "01234".encode("utf-8")
+    assert "content-encoding" not in resp.headers
+    assert resp.content == b"".join(str(i).encode() * 2048 for i in range(5))
 
 
 @pytest.mark.asyncio
