@@ -194,8 +194,7 @@ def _resolve_team_name(
 @click.option(
     "--runtime-oidc",
     is_flag=True,
-    help="Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container "
-    "(overrides runtime.oidc in the config).",
+    help="Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container.",
 )
 @common.common_options()
 def push_training_job(
