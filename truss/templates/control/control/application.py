@@ -19,7 +19,7 @@ from helpers.inference_server_process_controller import InferenceServerProcessCo
 from helpers.inference_server_starter import async_inference_server_startup_flow
 from helpers.truss_patch.model_container_patch_applier import ModelContainerPatchApplier
 from shared import log_config
-from shared.zstd_middleware import ZstdMiddleware
+from shared.zstd_request_middleware import ZstdRequestMiddleware
 from starlette.datastructures import State
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -177,7 +177,7 @@ def create_app(base_config: dict):
     app = FastAPI(title="Truss Live Reload Server", lifespan=lifespan)
     app.state = app_state
     app.include_router(control_app)
-    app.add_middleware(ZstdMiddleware)
+    app.add_middleware(ZstdRequestMiddleware)
     app.add_middleware(SanitizedExceptionMiddleware)
 
     return app

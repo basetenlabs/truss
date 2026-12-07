@@ -68,8 +68,6 @@ async def proxy_http(request: Request):
         content=request_body,
         timeout=timeout,
     )
-    # The control server negotiates compression with the client after proxying.
-    inf_serv_req.headers["Accept-Encoding"] = "identity"
 
     # Wait a bit for inference server to start
     for attempt in inference_retries():
