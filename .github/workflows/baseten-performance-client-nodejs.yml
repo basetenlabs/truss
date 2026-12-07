@@ -29,12 +29,6 @@ on:
         default: "none"
         type: choice
         options: ["release", "next", "none"]
-      auth_mode:
-        description: "Auth mode (oidc recommended; token fallback uses secrets.NPM_TOKEN)"
-        required: false
-        default: "oidc"
-        type: choice
-        options: ["oidc", "token"]
 jobs:
   build:
     strategy:
@@ -540,11 +534,16 @@ jobs:
           name: bindings-universal-apple-darwin
           path: '**/*darwin-universal.node'
           if-no-files-found: error
+  # Publishes with npm trusted publishing (OIDC) and provenance. Only a manual
+  # dispatch from main publishes, and only from the npm-publish environment,
+  # which allows deployments from main alone; the npm trusted publisher is
+  # bound to that environment. This job holds id-token: write, so it installs
+  # no dependencies and runs no package scripts.
   publish:
     name: Publish
     runs-on: ubuntu-latest
-    # Publish from manual dispatch OR tags (if you enable tag publishing later)
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_type != 'none'
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write
@@ -556,21 +555,23 @@ jobs:
 
     steps:
       - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup node
         uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         with:
           node-version: 24
-          registry-url: "https://registry.npmjs.org"
-          cache: yarn
-          cache-dependency-path: baseten-performance-client/node_bindings/yarn.lock
 
-      # Trusted publishing requires Node.js 22.14+ and npm CLI 11.5.1+.
-      - name: Upgrade npm (required for OIDC trusted publishing)
-        run: npm i -g npm@^11.5.1
-
-      - name: Install dependencies
-        run: yarn install
+      # Trusted publishing needs npm 11.5.1 or later, which Node 24 ships.
+      - name: Check the npm version
+        run: |
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number)
+            if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
+              throw new Error(`npm ${process.argv[1]} is too old for trusted publishing`)
+            }
+          ' "$(npm --version)"
 
       - name: Download all artifacts
         uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
@@ -578,7 +579,7 @@ jobs:
           path: baseten-performance-client/node_bindings/artifacts
 
       - name: Prepare npm packages
-        run: yarn artifacts
+        run: node scripts/prepare_npm_release.mjs --collect-artifacts
 
       - name: Validate optional dependencies
         run: |
@@ -610,20 +611,14 @@ jobs:
         run: ls -R ./npm
         shell: bash
 
-      # ---------- Option A: OIDC Trusted Publishing (recommended) ----------
-      - name: Publish (OIDC)
-        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.auth_mode == 'oidc' }}
+      - name: Publish
+        env:
+          PUBLISH_TYPE: ${{ inputs.publish_type }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            PUBLISH_TYPE="${{ github.event.inputs.publish_type }}"
-          else
-            PUBLISH_TYPE="release"
-          fi
-
           case "$PUBLISH_TYPE" in
             release) TAG="latest" ;;
             next) TAG="next" ;;
-            *) echo "Not a release, skipping publish"; exit 0 ;;
+            *) echo "::error::Unknown publish type $PUBLISH_TYPE"; exit 1 ;;
           esac
 
           VERSION=$(node -p "require('./package.json').version")
@@ -649,39 +644,3 @@ jobs:
 
           # then publish the root package
           npm publish --ignore-scripts --provenance --tag "$TAG" --access public
-
-      # ---------- Option B: Token fallback (uses secrets.NPM_TOKEN) ----------
-      - name: Publish (token)
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.auth_mode == 'token' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          PUBLISH_TYPE="${{ github.event.inputs.publish_type }}"
-
-          case "$PUBLISH_TYPE" in
-            release) TAG="latest" ;;
-            next) TAG="next" ;;
-            *) echo "Not a release, skipping publish"; exit 0 ;;
-          esac
-
-          VERSION=$(node -p "require('./package.json').version")
-          node -p "[...Object.keys(require('./package.json').optionalDependencies), require('./package.json').name].join('\\n')" |
-            while read -r package; do
-              PUBLISHED_VERSIONS=$(npm view "$package" versions --json)
-              if PUBLISHED_VERSIONS="$PUBLISHED_VERSIONS" VERSION="$VERSION" node -e '
-                const versions = JSON.parse(process.env.PUBLISHED_VERSIONS)
-                process.exit(versions.includes(process.env.VERSION) ? 0 : 1)
-              '; then
-                echo "$package@$VERSION already exists; refusing a partial release"
-                exit 1
-              fi
-            done
-
-          for dir in npm/*; do
-            binary=$(node -p "require('./$dir/package.json').main")
-            if [ -f "$dir/$binary" ]; then
-              (cd "$dir" && npm publish --ignore-scripts --tag "$TAG" --access public)
-            fi
-          done
-
-          npm publish --ignore-scripts --tag "$TAG" --access public
