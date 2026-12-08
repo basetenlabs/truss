@@ -49,6 +49,7 @@ from truss.cli.train.exec.uv import (
 )
 from truss.cli.train.workstation import DEFAULT_BASE_IMAGE
 from truss.remote.baseten.api import BasetenApi
+from truss.remote.baseten.auth import TRUST_RULE_ID_ENV
 from truss.remote.baseten.custom_types import APIKeyCategory, TeamType
 from truss.remote.baseten.remote import BasetenRemote
 from truss_train import deployment
@@ -128,6 +129,7 @@ def _build(**overrides):
         environment_variables={},
         enable_cache=True,
         enable_ssh=True,
+        runtime_oidc_enabled=False,
     )
     kwargs.update(overrides)
     return build_exec_project(**kwargs)
@@ -1276,15 +1278,74 @@ def test_exec_provisions_the_api_key_secret_without_secret_flags(tmp_path):
     )
 
     assert result.exit_code == 0, result.output
-    environment_variables = mock_push.call_args[1][
-        "config"
-    ].job.runtime.environment_variables
+    runtime = mock_push.call_args[1]["config"].job.runtime
+    assert not runtime.oidc.enabled
+    environment_variables = runtime.environment_variables
     assert environment_variables[BASETEN_API_KEY_ENV_VAR] == SecretReference(
         name=secret_name
     )
     assert environment_variables["PLAIN"] == "1"
     remote.api.create_api_key.assert_not_called()
     assert secret_name in _message_text(result)
+
+
+def test_exec_uses_workload_identity_instead_of_provisioning_an_api_key(
+    tmp_path: Path,
+) -> None:
+    remote = _mock_remote(secrets=(), provisioned=False)
+    result, mock_push = _invoke_exec(
+        ["--wif-trust-rule-id", "example-rule", "--"] + USER_COMMAND,
+        tmp_path,
+        remote=remote,
+    )
+
+    assert result.exit_code == 0, result.output
+    runtime = mock_push.call_args[1]["config"].job.runtime
+    assert runtime.oidc.enabled
+    assert runtime.environment_variables[TRUST_RULE_ID_ENV] == "example-rule"
+    assert BASETEN_API_KEY_ENV_VAR not in runtime.environment_variables
+    assert runtime.start_commands == [USER_COMMAND_STR]
+    remote.api.create_api_key.assert_not_called()
+    remote.api.upsert_team_secret.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--wif-trust-rule-id", " "], "The trust rule ID must not be empty"),
+        (["--wif-trust-rule-id", "example-rule", "--api-key"], "cannot be used with"),
+        (
+            [
+                "--wif-trust-rule-id",
+                "example-rule",
+                "--secret",
+                "BASETEN_API_KEY=my_key",
+            ],
+            "Do not set BASETEN_API_KEY",
+        ),
+        (
+            [
+                "--wif-trust-rule-id",
+                "example-rule",
+                "--env",
+                f"{TRUST_RULE_ID_ENV}=other",
+            ],
+            f"Do not set {TRUST_RULE_ID_ENV}",
+        ),
+    ],
+)
+def test_exec_rejects_invalid_workload_identity_options(
+    tmp_path: Path, args: list[str], message: str
+) -> None:
+    remote = _mock_remote()
+    result, mock_push = _invoke_exec(
+        [*args, "--", *USER_COMMAND], tmp_path, remote=remote
+    )
+
+    assert result.exit_code != 0
+    assert message in _message_text(result)
+    mock_push.assert_not_called()
+    assert not remote.api.mock_calls
 
 
 def test_exec_does_not_override_an_explicit_baseten_api_key(tmp_path):

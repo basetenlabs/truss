@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, cast
 import rich.table
 import rich_click as click
 import yaml
+from click.core import ParameterSource
 from rich.markup import escape
 
 import truss.cli.train.core as train_cli
@@ -39,6 +40,7 @@ from truss.cli.train.exec import (
 )
 from truss.cli.utils import common
 from truss.cli.utils.output import console, json_command
+from truss.remote.baseten.auth import TRUST_RULE_ID_ENV
 from truss.remote.baseten.remote import BasetenRemote
 from truss.remote.remote_factory import RemoteFactory
 from truss_train import public_api as train_public_api
@@ -1404,8 +1406,13 @@ def _print_exec_json(
     default=True,
     help=(
         "Set BASETEN_API_KEY in the job from a per-team secret, creating the key on "
-        "first use. Pass --no-api-key for a job that should carry no credential."
+        "first use. Pass --no-api-key to skip key provisioning."
     ),
+)
+@click.option(
+    "--wif-trust-rule-id",
+    type=str,
+    help="Enable workload identity for the job with this trust rule instead of an API key.",
 )
 @click.option(
     "--ssh/--no-ssh",
@@ -1460,12 +1467,13 @@ def exec_loops_command(
     secrets: tuple[str, ...],
     output_format: str,
     api_key: bool,
+    wif_trust_rule_id: Optional[str],
     enable_ssh: bool,
     with_uv: bool,
     remote: Optional[str],
     provided_team_name: Optional[str],
     tail: bool,
-):
+) -> None:
     """Run a Loops client from the current directory on Baseten.
 
     Archives the directory the command is invoked from, ships it to a training job
@@ -1475,8 +1483,10 @@ def exec_loops_command(
         truss loops exec -- python my_client.py
 
     START_COMMAND always runs last and verbatim. BASETEN_API_KEY is provided from a
-    per-team secret unless you set it yourself; pass --with-uv to get uv in the job
-    image. SSH into the job is available on demand unless --no-ssh is passed.
+    per-team secret by default. With --wif-trust-rule-id, configure the job's
+    credentials using B10_OIDC_TOKEN_PATH and BASETEN_WORKLOAD_IDENTITY_TRUST_RULE_ID.
+    Pass --with-uv to get uv in the job image. SSH into the job is available on demand
+    unless --no-ssh is passed.
     """
     as_json = output_format == "json"
 
@@ -1493,6 +1503,22 @@ def exec_loops_command(
     gpu_count = gpu_count or 1
 
     environment_variables = parse_environment_variables(env=env, secrets=secrets)
+    if wif_trust_rule_id is not None:
+        wif_trust_rule_id = wif_trust_rule_id.strip()
+        if not wif_trust_rule_id:
+            raise click.BadParameter(
+                "The trust rule ID must not be empty.", param_hint="--wif-trust-rule-id"
+            )
+        api_key_source = click.get_current_context().get_parameter_source("api_key")
+        if api_key and api_key_source == ParameterSource.COMMANDLINE:
+            raise click.UsageError("--wif-trust-rule-id cannot be used with --api-key.")
+        for var in (BASETEN_API_KEY_ENV_VAR, TRUST_RULE_ID_ENV):
+            if var in environment_variables:
+                raise click.UsageError(
+                    f"Do not set {var} with --env or --secret when using "
+                    "--wif-trust-rule-id."
+                )
+        environment_variables[TRUST_RULE_ID_ENV] = wif_trust_rule_id
 
     source_dir = Path.cwd()
     # Validate before any API call: truss_train's own check runs after the training
@@ -1522,10 +1548,12 @@ def exec_loops_command(
         remote_provider.api, environment_variables, team_id=team_id
     )
 
-    # A training job is given no Baseten credential, so anything calling the Baseten
-    # API needs one supplied. Only provision when the user hasn't named the variable
-    # themselves, so an explicit --secret or --env always wins.
-    if api_key and team_id and BASETEN_API_KEY_ENV_VAR not in environment_variables:
+    if (
+        wif_trust_rule_id is None
+        and api_key
+        and team_id
+        and BASETEN_API_KEY_ENV_VAR not in environment_variables
+    ):
         # Deliberately not caught: an orphaned key needs the user's attention, and
         # continuing would hide it behind a successful push.
         api_key_secret = ensure_team_api_key_secret(remote_provider.api, team_id)
@@ -1562,6 +1590,7 @@ def exec_loops_command(
         environment_variables=environment_variables,
         enable_cache=True,
         enable_ssh=enable_ssh,
+        runtime_oidc_enabled=wif_trust_rule_id is not None,
     )
 
     compute_str = (
