@@ -2,8 +2,10 @@ use base64::{engine::general_purpose, Engine as _};
 use futures_util::TryStreamExt;
 use numpy::PyArray1;
 use pyo3::exceptions::PyException;
+use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::pybacked::PyBackedBytes;
+use pyo3::types::{PyBytes, PyString};
 use std::collections::HashMap;
 use std::future::Future;
 use std::process::{Output, Stdio};
@@ -14,6 +16,7 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 
 const MAX_AUDIO_INPUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_AUDIO_BASE64_LEN: usize = MAX_AUDIO_INPUT_BYTES.div_ceil(3) * 4;
 const MAX_AUDIO_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_FFMPEG_STDERR_BYTES: u64 = 64 * 1024;
 
@@ -202,9 +205,51 @@ fn check_input_size(size: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn decode_base64(encoded: &str) -> Result<Vec<u8>, String> {
+fn extract_audio_bytes(value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    if let Ok(bytes) = value.downcast::<PyBytes>() {
+        let bytes = bytes.as_bytes();
+        check_input_size(bytes.len()).map_err(PyException::new_err)?;
+        return Ok(bytes.to_vec());
+    }
+
+    // Match PyO3's Vec extraction for non-sequences and strings.
+    // SAFETY: value owns a live Python object and is bound to the interpreter.
+    if value.is_instance_of::<PyString>() || unsafe { ffi::PySequence_Check(value.as_ptr()) } == 0 {
+        return value.extract();
+    }
+    let len = value.len().unwrap_or_default();
+    check_input_size(len).map_err(PyException::new_err)?;
+    let mut bytes = Vec::with_capacity(len);
+    for item in value.try_iter()? {
+        check_input_size(bytes.len() + 1).map_err(PyException::new_err)?;
+        bytes.push(item?.extract()?);
+    }
+    Ok(bytes)
+}
+
+fn extract_audio_base64(value: &Bound<'_, PyAny>) -> PyResult<PyBackedBytes> {
+    let encoded = value.downcast::<PyString>()?;
+    // SAFETY: encoded is a live Python string bound to the interpreter.
+    let len = unsafe { ffi::PyUnicode_GetLength(encoded.as_ptr()) };
+    if len < 0 {
+        return Err(PyErr::fetch(encoded.py()));
+    }
+    if len as usize > MAX_AUDIO_BASE64_LEN {
+        return Err(PyException::new_err(format!(
+            "Audio input exceeds {MAX_AUDIO_INPUT_BYTES} bytes"
+        )));
+    }
+    // SAFETY: encoded is a live Python string and the function returns a new bytes reference.
+    let bytes = unsafe {
+        Bound::from_owned_ptr_or_err(encoded.py(), ffi::PyUnicode_AsASCIIString(encoded.as_ptr()))
+    }
+    .map_err(|e| PyException::new_err(format!("Base64 decode failed: {e}")))?;
+    Ok(PyBackedBytes::from(bytes.downcast_into::<PyBytes>()?))
+}
+
+fn decode_base64(encoded: &[u8]) -> Result<Vec<u8>, String> {
     // Padded base64 uses four characters for each group of up to three bytes.
-    if encoded.len() > MAX_AUDIO_INPUT_BYTES.div_ceil(3) * 4 {
+    if encoded.len() > MAX_AUDIO_BASE64_LEN {
         return Err(format!("Audio input exceeds {MAX_AUDIO_INPUT_BYTES} bytes"));
     }
     general_purpose::STANDARD
@@ -305,13 +350,17 @@ async fn process_audio(
         }
 
         let audio_data = output.stdout;
-        let samples: Vec<f32> = audio_data
-            .chunks(4)
-            .map(|chunk: &[u8]| {
-                let bytes: [u8; 4] = chunk.try_into().unwrap_or([0, 0, 0, 0]);
-                f32::from_le_bytes(bytes)
-            })
-            .collect();
+        let samples = tokio::task::spawn_blocking(move || {
+            audio_data
+                .chunks(4)
+                .map(|chunk: &[u8]| {
+                    let bytes: [u8; 4] = chunk.try_into().unwrap_or([0, 0, 0, 0]);
+                    f32::from_le_bytes(bytes)
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| format!("Sample conversion task join failed: {e}"))?;
 
         let processing_us = processing_start.elapsed().as_secs_f64() * 1_000_000.0;
         Ok::<(Vec<f32>, f64), String>((samples, processing_us))
@@ -468,7 +517,7 @@ impl MultimodalProcessor {
     pub fn process_audio_from_base64<'py>(
         &self,
         py: Python<'py>,
-        encoded: String,
+        #[pyo3(from_py_with = extract_audio_base64)] encoded: PyBackedBytes,
         audio_config: Bound<'_, AudioConfig>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let config = audio_config.borrow().build();
@@ -500,7 +549,7 @@ impl MultimodalProcessor {
     pub fn process_audio_from_bytes<'py>(
         &self,
         py: Python<'py>,
-        audio_bytes: Vec<u8>,
+        #[pyo3(from_py_with = extract_audio_bytes)] audio_bytes: Vec<u8>,
         audio_config: Bound<'_, AudioConfig>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let config = audio_config.borrow().build();
@@ -585,11 +634,11 @@ impl MultimodalProcessor {
                 self.process_audio_from_url(py, url, audio_config.clone(), headers)
             }
             "base64" => {
-                let encoded = source_data.extract::<String>(py)?;
+                let encoded = extract_audio_base64(source_data.bind(py))?;
                 self.process_audio_from_base64(py, encoded, audio_config.clone())
             }
             "bytes" => {
-                let bytes = source_data.extract::<Vec<u8>>(py)?;
+                let bytes = extract_audio_bytes(source_data.bind(py))?;
                 self.process_audio_from_bytes(py, bytes, audio_config.clone())
             }
             _ => Err(PyException::new_err(format!(
