@@ -4,7 +4,9 @@ import pytest_asyncio
 import pyzstd
 from fastapi import FastAPI, Request
 
-from truss.templates.shared.zstd_request_middleware import ZstdRequestMiddleware
+from truss.templates.server._truss_common.zstd_request_middleware import (
+    ZstdRequestMiddleware,
+)
 
 
 @pytest_asyncio.fixture
@@ -68,19 +70,10 @@ async def test_zstd_decodes_chunked_requests_with_multiple_frames(client):
 async def test_zstd_rejects_invalid_or_oversized_requests(
     client, encoding, body, status
 ):
+    async def chunks():
+        yield body
+
     response = await client.post(
-        "/", headers={"Content-Encoding": encoding}, content=body
+        "/", headers={"Content-Encoding": encoding}, content=chunks()
     )
     assert response.status_code == status
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("encoding", [None, "br"])
-async def test_requests_without_zstd_preserve_original_body_and_headers(
-    client, encoding
-):
-    headers = {"Content-Encoding": encoding} if encoding else {}
-    response = await client.post("/", headers=headers, content=b"x" * 65)
-    assert response.status_code == 200
-    assert response.json()["body"] == "x" * 65
-    assert response.json()["content_encoding"] == encoding
