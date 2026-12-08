@@ -49,7 +49,6 @@ from truss.cli.train.exec.uv import (
 )
 from truss.cli.train.workstation import DEFAULT_BASE_IMAGE
 from truss.remote.baseten.api import BasetenApi
-from truss.remote.baseten.auth import TRUST_RULE_ID_ENV
 from truss.remote.baseten.custom_types import APIKeyCategory, TeamType
 from truss.remote.baseten.remote import BasetenRemote
 from truss_train import deployment
@@ -1296,7 +1295,7 @@ def test_exec_launches_with_runtime_oidc_and_no_api_key(tmp_path: Path) -> None:
             "--runtime-oidc",
             "--no-api-key",
             "--env",
-            f"{TRUST_RULE_ID_ENV}=example-rule",
+            "BASETEN_TRUST_RULE_ID=example-rule",
             "--",
             *USER_COMMAND,
         ],
@@ -1307,7 +1306,7 @@ def test_exec_launches_with_runtime_oidc_and_no_api_key(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     runtime = mock_push.call_args[1]["config"].job.runtime
     assert runtime.oidc.enabled
-    assert runtime.environment_variables[TRUST_RULE_ID_ENV] == "example-rule"
+    assert runtime.environment_variables["BASETEN_TRUST_RULE_ID"] == "example-rule"
     assert BASETEN_API_KEY_ENV_VAR not in runtime.environment_variables
     assert runtime.start_commands == [USER_COMMAND_STR]
     remote.api.create_api_key.assert_not_called()
@@ -1372,18 +1371,28 @@ def test_exec_no_api_key_skips_provisioning_entirely(tmp_path):
     assert BASETEN_API_KEY_ENV_VAR not in environment_variables
 
 
-def test_exec_still_pushes_when_the_api_key_cannot_be_provisioned(tmp_path):
-    """A command that never calls the Baseten API needs no credential."""
+@pytest.mark.parametrize(
+    ("oidc_args", "expected_hint", "unexpected_hint"),
+    [
+        ([], "--secret BASETEN_API_KEY", "--no-api-key"),
+        (["--runtime-oidc"], "--no-api-key", "--secret BASETEN_API_KEY"),
+    ],
+)
+def test_exec_still_pushes_when_the_api_key_cannot_be_provisioned(
+    tmp_path: Path, oidc_args: list[str], expected_hint: str, unexpected_hint: str
+) -> None:
     remote = _mock_remote(secrets=(), provisioned=False)
     remote.api.create_api_key.side_effect = RuntimeError("403 Forbidden")
 
     result, mock_push = _invoke_exec(
-        ["--", "python", "my_script.py"], tmp_path, remote=remote
+        [*oidc_args, "--", *USER_COMMAND], tmp_path, remote=remote
     )
 
     assert result.exit_code == 0, result.output
     message = _message_text(result)
     assert "could not provision a team Baseten API key" in message
+    assert expected_hint in message
+    assert unexpected_hint not in message
     assert "403 Forbidden" not in message
     environment_variables = mock_push.call_args[1][
         "config"

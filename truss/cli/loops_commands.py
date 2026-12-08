@@ -1471,7 +1471,7 @@ def exec_loops_command(
     remote: Optional[str],
     provided_team_name: Optional[str],
     tail: bool,
-) -> None:
+):
     """Run a Loops client from the current directory on Baseten.
 
     Archives the directory the command is invoked from, ships it to a training job
@@ -1482,8 +1482,9 @@ def exec_loops_command(
 
     START_COMMAND always runs last and verbatim. BASETEN_API_KEY is provided from a
     per-team secret by default. To use workload identity, pass --runtime-oidc with
-    --no-api-key, supply BASETEN_WORKLOAD_IDENTITY_TRUST_RULE_ID via --env, and
-    configure your client to use the token file at B10_OIDC_TOKEN_PATH.
+    --no-api-key and set BASETEN_TRUST_RULE_ID via --env. In the job script, use the
+    rule ID and the token file path from B10_OIDC_TOKEN_PATH to construct
+    WorkloadIdentityCredentials.
     Pass --with-uv to get uv in the job image. SSH into the job is available on demand
     unless --no-ssh is passed.
     """
@@ -1531,7 +1532,9 @@ def exec_loops_command(
         remote_provider.api, environment_variables, team_id=team_id
     )
 
-    # An explicit --secret or --env always wins over automatic key provisioning.
+    # A training job is given no Baseten credential, so anything calling the Baseten
+    # API needs one supplied. Only provision when the user hasn't named the variable
+    # themselves, so an explicit --secret or --env always wins.
     if api_key and team_id and BASETEN_API_KEY_ENV_VAR not in environment_variables:
         # Deliberately not caught: an orphaned key needs the user's attention, and
         # continuing would hide it behind a successful push.
@@ -1543,11 +1546,19 @@ def exec_loops_command(
                 f"secret [cyan]{escape(api_key_secret.name)}[/cyan]."
             )
         else:
+            if runtime_oidc:
+                hint = (
+                    "If using workload identity, pass `--no-api-key` to skip "
+                    "provisioning and configure your client with workload identity credentials."
+                )
+            else:
+                hint = (
+                    f"Pass `--secret {BASETEN_API_KEY_ENV_VAR}=<secret-name>` if the "
+                    "command calls the Baseten API."
+                )
             console.print(
                 f"Warning: could not provision a team Baseten API key, so "
-                f"{BASETEN_API_KEY_ENV_VAR} will not be set in the job. Pass "
-                f"`--secret {BASETEN_API_KEY_ENV_VAR}=<secret-name>` if the command "
-                "calls the Baseten API.",
+                f"{BASETEN_API_KEY_ENV_VAR} will not be set in the job. {hint}",
                 style="yellow",
             )
 
