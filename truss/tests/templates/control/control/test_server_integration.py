@@ -131,29 +131,34 @@ class Model:
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "setting", [None, "false", "1"], ids=["unset", "disabled", "enabled"]
+    ("decompress", "compress"),
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids=["off", "request-only", "response-only", "both"],
 )
-def test_zstd_requests_at_inference_and_live_reload(
-    truss_control_container_fs, monkeypatch, setting
+def test_compression_at_inference_and_live_reload(
+    truss_control_container_fs, monkeypatch, decompress, compress
 ):
-    flag = "TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION"
-    if setting is None:
-        monkeypatch.delenv(flag, raising=False)
-    else:
-        monkeypatch.setenv(flag, setting)
+    for flag, enabled in (
+        ("TRUSS_ENABLE_REQUEST_DECOMPRESSION", decompress),
+        ("TRUSS_ENABLE_RESPONSE_COMPRESSION", compress),
+    ):
+        monkeypatch.setenv(flag, "1" if enabled else "false")
 
     payload = {"text": "hello world" * 128}
-    # Zstandard frame for the JSON payload above.
+    # Brotli frame for the JSON payload above.
     body = (
-        base64.b64decode("KLUv/WCMBPUAALh7InRleHQiOiAiaGVsbG8gd29ybGQifQEA5fJfmA==")
-        if setting == "1"
+        base64.b64decode("G4sFAMRtbF3xzN4XGkLHEUQpCVKGVbCmY7RhgS17sNr/Jfg=")
+        if decompress
         else json.dumps(payload).encode()
     )
+    # With decompression off, the server reads the plain body as sent.
     headers = {
-        "Content-Encoding": "zstd",
+        "Content-Encoding": "br",
         "Content-Type": "application/json",
-        "Accept-Encoding": "zstd",
+        "Accept-Encoding": "gzip",
     }
+    expected_encoding = "gzip" if compress else None
+
     with _configured_control_server(truss_control_container_fs) as server:
         _patch(
             "class Model:\n    def predict(self, model_input):\n        return model_input",
@@ -168,7 +173,7 @@ def test_zstd_requests_at_inference_and_live_reload(
             )
             assert response.status_code == 200
             assert response.json() == payload
-            assert "content-encoding" not in response.headers
+            assert response.headers.get("content-encoding") == expected_encoding
 
 
 @pytest.mark.integration

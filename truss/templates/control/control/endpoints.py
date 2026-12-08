@@ -68,6 +68,8 @@ async def proxy_http(request: Request):
         content=request_body,
         timeout=timeout,
     )
+    if "accept-encoding" not in request.headers:
+        inf_serv_req.headers.pop("accept-encoding", None)
 
     # Wait a bit for inference server to start
     for attempt in inference_retries():
@@ -77,7 +79,14 @@ async def proxy_http(request: Request):
                     raise ModelLoadFailed("Model load failed")
                 resp = await client.send(inf_serv_req, stream=True)
 
-                if await _is_model_not_ready(resp):
+                response_body = (
+                    await _read_raw_response_body(resp)
+                    if resp.status_code == 503
+                    else None
+                )
+                if response_body is not None and _is_model_not_ready(
+                    resp, response_body
+                ):
                     # If this is a health check request, don't raise an error so that a stack
                     # trace isn't logged upon deploying a model with a long load time.
                     if _is_health_check(path):
@@ -104,14 +113,13 @@ async def proxy_http(request: Request):
                     return JSONResponse(error_msg, 503)
                 raise exp
 
-    if _is_streaming_response(resp):
-        return StreamingResponse(
-            resp.aiter_bytes(), media_type="application/octet-stream"
-        )
-
-    await resp.aread()
-    response = Response(resp.content, resp.status_code, resp.headers)
-    return response
+    if response_body is None:
+        if _is_streaming_response(resp):
+            return StreamingResponse(
+                resp.aiter_bytes(), media_type="application/octet-stream"
+            )
+        response_body = await _read_raw_response_body(resp)
+    return Response(response_body, resp.status_code, resp.headers)
 
 
 def inference_retries(
@@ -273,13 +281,16 @@ async def stop_inference_server(request: Request) -> dict[str, str]:
     return {"msg": "Inference server stopped successfully"}
 
 
-async def _is_model_not_ready(resp) -> bool:
-    if resp.status_code == 503:
-        await resp.aread()
-        return resp.content is not None and "model is not ready" in resp.content.decode(
-            "utf-8"
-        )
-    return False
+async def _read_raw_response_body(resp: httpx.Response) -> bytes:
+    if resp.is_stream_consumed:
+        return resp.content
+    # Keep the body in the representation described by the upstream headers.
+    return b"".join([chunk async for chunk in resp.aiter_raw()])
+
+
+def _is_model_not_ready(resp: httpx.Response, body: bytes) -> bool:
+    decoded = httpx.Response(resp.status_code, headers=resp.headers, content=body)
+    return b"model is not ready" in decoded.content
 
 
 def _is_streaming_response(resp) -> bool:

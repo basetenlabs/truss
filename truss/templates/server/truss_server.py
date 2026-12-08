@@ -16,7 +16,6 @@ import uvicorn
 import yaml
 from _truss_common import errors, tracing
 from _truss_common.schema import TrussSchema
-from _truss_common.zstd_request_middleware import zstd_request_middleware
 from _truss_shared import log_config, serialization
 from _truss_shared.log_config import chain_request_id_context, request_id_context
 from _truss_shared.secrets_resolver import SecretsResolver
@@ -46,6 +45,7 @@ from prometheus_client import (
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 from starlette.responses import Response
+from starlette_native_compression import CompressionMiddleware
 
 PYDANTIC_MAJOR_VERSION = int(pydantic.VERSION.split(".")[0])
 
@@ -563,9 +563,20 @@ class TrussServer:
         # This here is a fallback to add our custom headers in all other cases.
         app.add_exception_handler(Exception, errors.exception_handler)
 
-        zstd_enabled = os.getenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", "")
-        if zstd_enabled.strip().lower() in {"1", "true"}:
-            app.add_middleware(zstd_request_middleware)
+        decompress_requests = os.getenv(
+            "TRUSS_ENABLE_REQUEST_DECOMPRESSION", ""
+        ).strip().lower() in {"1", "true"}
+        compress_responses = os.getenv(
+            "TRUSS_ENABLE_RESPONSE_COMPRESSION", ""
+        ).strip().lower() in {"1", "true"}
+        if decompress_requests or compress_responses:
+            app.add_middleware(
+                CompressionMiddleware,
+                decompress_requests=decompress_requests,
+                compress_responses=compress_responses,
+                max_compressed_size=100 * 1024 * 1024,
+                max_decoded_size=100 * 1024 * 1024,
+            )
 
         # Unregister default prometheus metrics collectors
         REGISTRY.unregister(process_collector.PROCESS_COLLECTOR)

@@ -85,9 +85,11 @@ async def exception_handler(_: fastapi.Request, exc: Exception) -> fastapi.Respo
             HTTPStatus.NOT_FOUND.value, exc, _BASETEN_DOWNSTREAM_ERROR_CODE
         )
     if isinstance(exc, ModelNotReady):
-        return _make_baseten_response(
+        response = _make_baseten_response(
             HTTPStatus.SERVICE_UNAVAILABLE.value, exc, _BASETEN_DOWNSTREAM_ERROR_CODE
         )
+        response.headers["Cache-Control"] = "no-transform"
+        return response
     if isinstance(exc, InputParsingError):
         return _make_baseten_response(
             HTTPStatus.BAD_REQUEST.value, exc, _BASETEN_CLIENT_ERROR_CODE
