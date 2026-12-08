@@ -559,10 +559,8 @@ class TrussServer:
                 exc: errors.exception_handler for exc in errors.HANDLED_EXCEPTIONS
             },
         )
-        if (
-            self._config.get("runtime", {}).get("enable_zstd_request_decompression")
-            is True
-        ):
+        zstd_opt_in = os.getenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", "")
+        if zstd_opt_in.strip().lower() in {"1", "true"}:
             app.add_middleware(ZstdRequestMiddleware)
         # Above `exception_handlers` only triggers on exact exception classes.
         # This here is a fallback to add our custom headers in all other cases.

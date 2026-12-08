@@ -84,7 +84,12 @@ class ControlServerDetails:
 
 
 @pytest.fixture
-def control_server(truss_control_container_fs):
+def control_server(truss_control_container_fs, monkeypatch, request):
+    if hasattr(request, "param"):
+        if request.param is None:
+            monkeypatch.delenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", raising=False)
+        else:
+            monkeypatch.setenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", request.param)
     with _configured_control_server(truss_control_container_fs) as server:
         yield server
 
@@ -132,10 +137,10 @@ class Model:
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("truss_control_container_fs", "enabled"),
-    [({}, False), ({"enable_zstd_request_decompression": True}, True)],
-    indirect=["truss_control_container_fs"],
-    ids=["default", "opt-in"],
+    ("control_server", "enabled"),
+    [(None, False), ("false", False), ("1", True)],
+    indirect=["control_server"],
+    ids=["unset", "disabled", "enabled"],
 )
 def test_zstd_requests_at_inference_and_live_reload(
     control_server: ControlServerDetails, enabled: bool

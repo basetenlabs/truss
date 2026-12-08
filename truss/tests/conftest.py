@@ -596,15 +596,12 @@ def open_ai_container_fs(tmp_path, test_data_path):
 
 
 @pytest.fixture
-def truss_control_container_fs(tmp_path, test_data_path, request):
+def truss_control_container_fs(tmp_path, test_data_path):
     test_truss_dir = test_data_path / "test_truss"
     control_truss_dir = tmp_path / "control_truss"
     shutil.copytree(str(test_truss_dir), str(control_truss_dir))
     with _modify_yaml(control_truss_dir / "config.yaml") as content:
         content["live_reload"] = True
-        runtime_overrides = getattr(request, "param", None)
-        if runtime_overrides:
-            content.setdefault("runtime", {}).update(runtime_overrides)
     return _build_truss_fs(control_truss_dir, tmp_path)
 
 
