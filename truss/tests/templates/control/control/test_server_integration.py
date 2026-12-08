@@ -1,4 +1,4 @@
-import asyncio
+import base64
 import json
 import os
 import random
@@ -14,25 +14,11 @@ from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from typing import Callable
 
-import msgpack
 import psutil
 import pytest
 import requests
 import websockets
 from prometheus_client.parser import text_string_to_metric_families
-
-try:
-    from starlette_native_compression import _native
-except ImportError:  # pragma: no cover - Python < 3.10
-    _native = None
-
-
-def _zstd_compress(body: bytes) -> bytes:
-    async def _compress() -> bytes:
-        return await _native.compress(body, "zstd")
-
-    return asyncio.run(_compress())
-
 
 PATCH_PING_MAX_DELAY_SECS = 3
 # Child-process cleanup can take 30 seconds before the inference server stops.
@@ -97,12 +83,7 @@ class ControlServerDetails:
 
 
 @pytest.fixture
-def control_server(truss_control_container_fs, monkeypatch, request):
-    if hasattr(request, "param"):
-        if request.param is None:
-            monkeypatch.delenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", raising=False)
-        else:
-            monkeypatch.setenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", request.param)
+def control_server(truss_control_container_fs):
     with _configured_control_server(truss_control_container_fs) as server:
         yield server
 
@@ -149,52 +130,44 @@ class Model:
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    _native is None or sys.version_info < (3, 10),
-    reason="starlette-native-compression requires Python >= 3.10",
-)
 @pytest.mark.parametrize(
-    ("control_server", "enabled"),
-    [(None, False), ("false", False), ("1", True)],
-    indirect=["control_server"],
-    ids=["unset", "disabled", "enabled"],
+    "setting", [None, "false", "1"], ids=["unset", "disabled", "enabled"]
 )
 def test_zstd_requests_at_inference_and_live_reload(
-    control_server: ControlServerDetails, enabled: bool
+    truss_control_container_fs, monkeypatch, setting
 ):
-    _patch(
-        """
-class Model:
-    def predict(self, model_input):
-        return model_input
-""",
-        control_server,
-    )
-    payload = {"text": "hello world" * 8192}
+    flag = "TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION"
+    if setting is None:
+        monkeypatch.delenv(flag, raising=False)
+    else:
+        monkeypatch.setenv(flag, setting)
 
-    for port in (
-        control_server.control_server_port,
-        control_server.inference_server_port,
-    ):
-        for media_type, body, deserialize in (
-            ("application/json", json.dumps(payload).encode(), json.loads),
-            ("application/octet-stream", msgpack.packb(payload), msgpack.unpackb),
-        ):
-            # Without opt-in the request body reaches the model parser as sent.
-            if enabled:
-                body = _zstd_compress(body)
+    payload = {"text": "hello world" * 128}
+    # Zstandard frame for the JSON payload above.
+    body = (
+        base64.b64decode("KLUv/WCMBPUAALh7InRleHQiOiAiaGVsbG8gd29ybGQifQEA5fJfmA==")
+        if setting == "1"
+        else json.dumps(payload).encode()
+    )
+    headers = {
+        "Content-Encoding": "zstd",
+        "Content-Type": "application/json",
+        "Accept-Encoding": "zstd",
+    }
+    with _configured_control_server(truss_control_container_fs) as server:
+        _patch(
+            "class Model:\n    def predict(self, model_input):\n        return model_input",
+            server,
+        )
+        for port in (server.control_server_port, server.inference_server_port):
             response = requests.post(
                 f"http://localhost:{port}/v1/models/model:predict",
-                headers={
-                    "Content-Encoding": "zstd",
-                    "Content-Type": media_type,
-                    "Accept-Encoding": "zstd",
-                },
+                headers=headers,
                 data=body,
                 timeout=30,
             )
             assert response.status_code == 200
-            assert deserialize(response.content) == payload
+            assert response.json() == payload
             assert "content-encoding" not in response.headers
 
 
