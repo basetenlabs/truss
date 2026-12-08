@@ -178,6 +178,76 @@ class Model:
     assert resp.content == "01234".encode("utf-8")
 
 
+@pytest.mark.integration
+def test_sse_first_event_with_compression(
+    truss_control_container_fs, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TRUSS_ENABLE_RESPONSE_COMPRESSION", "1")
+    gate = tmp_path / "resume_stream"
+    closed = tmp_path / "stream_closed"
+    model = f"""
+import asyncio
+from pathlib import Path
+from fastapi.responses import StreamingResponse
+
+class Model:
+    def predict(self, model_input):
+        async def events():
+            try:
+                yield b"data: first\\n\\n"
+                while not Path({str(gate)!r}).exists():
+                    await asyncio.sleep(0.01)
+                yield b"data: last\\n\\n"
+            finally:
+                if model_input.get("watch_close"):
+                    Path({str(closed)!r}).touch()
+        return StreamingResponse(events(), status_code=201, media_type="text/event-stream",
+                                 headers={{"Content-Length": "25"}})
+"""
+    with _configured_control_server(truss_control_container_fs) as server:
+        _patch(model, server)
+        for port in (server.control_server_port, server.inference_server_port):
+            gate.unlink(missing_ok=True)
+            try:
+                with requests.post(
+                    f"http://localhost:{port}/v1/models/model:predict",
+                    json={},
+                    headers={"Accept-Encoding": "br"},
+                    stream=True,
+                    timeout=8,
+                ) as response:
+                    assert response.status_code == 201
+                    assert response.headers["content-type"].startswith(
+                        "text/event-stream"
+                    )
+                    assert "content-encoding" not in response.headers
+                    lines = response.iter_lines(chunk_size=1)
+                    assert next(lines) == b"data: first"
+                    gate.touch()
+                    assert list(lines) == [b"", b"data: last", b""]
+            finally:
+                gate.touch()
+
+        gate.unlink()
+        try:
+            with requests.post(
+                f"http://localhost:{server.control_server_port}/v1/models/model:predict",
+                json={"watch_close": True},
+                headers={"Accept-Encoding": "br"},
+                stream=True,
+                timeout=8,
+            ) as response:
+                assert next(response.iter_lines(chunk_size=1)) == b"data: first"
+            deadline = time.monotonic() + 5
+            while not closed.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert closed.exists(), (
+                "client disconnect did not close the model generator"
+            )
+        finally:
+            gate.touch()
+
+
 @pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.skipif(

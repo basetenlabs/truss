@@ -105,7 +105,7 @@ dev-server = [
     "uvicorn>=0.24.0",
     "uvloop>=0.17.0; sys_platform != 'win32'",
     "websockets>=14.0",
-    "starlette-native-compression==0.1.3",
+    "starlette-native-compression==0.1.4",
 ]
 
 [tool.uv]

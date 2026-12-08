@@ -1,8 +1,11 @@
 import asyncio
 import logging
+import os
+from threading import BoundedSemaphore
 from typing import Any, Callable, Optional, Protocol
 
 import httpx
+from anyio import CancelScope
 from fastapi import APIRouter, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from helpers.errors import ModelLoadFailed, ModelNotReady, PatchFailedRecoverable
@@ -43,7 +46,85 @@ def index():
     return {}
 
 
+_COMPRESSED_REQUEST_SLOTS = BoundedSemaphore(16)
+_MAX_COMPRESSED_REQUEST_BYTES = 100 * 1024 * 1024
+_HOP_BY_HOP = {
+    b"connection",
+    b"keep-alive",
+    b"proxy-authenticate",
+    b"proxy-authorization",
+    b"proxy-connection",
+    b"te",
+    b"trailer",
+    b"transfer-encoding",
+    b"upgrade",
+}
+
+
+def _forward_headers(headers):
+    excluded = _HOP_BY_HOP.union(
+        token.strip().lower()
+        for name, value in headers
+        if name.lower() == b"connection"
+        for token in value.split(b",")
+    )
+    return [
+        (name.lower(), value) for name, value in headers if name.lower() not in excluded
+    ]
+
+
+class _ProxyResponse(StreamingResponse):
+    request_slot: Optional[BoundedSemaphore] = None
+
+    def __init__(self, upstream: httpx.Response):
+        self.upstream = upstream
+        # The readiness check can already have read a small identity response.
+        content = (
+            upstream.aiter_bytes()
+            if upstream.is_stream_consumed
+            else upstream.aiter_raw()
+        )
+        super().__init__(content, status_code=upstream.status_code)
+        self.raw_headers = _forward_headers(upstream.headers.raw)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                await _close_proxy_response(self.upstream)
+            finally:
+                if self.request_slot is not None:
+                    self.request_slot.release()
+
+
+async def _close_proxy_response(response: httpx.Response) -> None:
+    with CancelScope(shield=True):
+        await response.aclose()
+
+
 async def proxy_http(request: Request):
+    codings = request.headers.getlist("content-encoding")
+    bounded = (
+        bool(codings)
+        and not (len(codings) == 1 and codings[0].strip().lower() == "identity")
+        and os.getenv("TRUSS_ENABLE_REQUEST_DECOMPRESSION", "").strip().lower()
+        in {"1", "true"}
+    )
+    if bounded and not _COMPRESSED_REQUEST_SLOTS.acquire(blocking=False):
+        return Response(status_code=503)
+    try:
+        response = await _proxy_http(request, bounded)
+        if bounded and isinstance(response, _ProxyResponse):
+            response.request_slot = _COMPRESSED_REQUEST_SLOTS
+            bounded = False
+        return response
+    finally:
+        if bounded:
+            _COMPRESSED_REQUEST_SLOTS.release()
+
+
+async def _proxy_http(request: Request, bounded: bool):
     inference_server_process_controller = (
         request.app.state.inference_server_process_controller
     )
@@ -56,19 +137,25 @@ async def proxy_http(request: Request):
     # We don't want requests to fail due to timeout on the proxy
     timeout = httpx.Timeout(None, connect=2 * 60.0)
     try:
-        request_body = await request.body()
+        if bounded:
+            buffered = bytearray()
+            async for chunk in request.stream():
+                if len(chunk) > _MAX_COMPRESSED_REQUEST_BYTES - len(buffered):
+                    return Response(status_code=413)
+                buffered.extend(chunk)
+            request_body = bytes(buffered)
+            del buffered
+        else:
+            request_body = await request.body()
     except ClientDisconnect:
         # If the client disconnects, we don't need to proxy the request
         return Response(status_code=499)
 
+    headers = _forward_headers(request.headers.raw)
     inf_serv_req = client.build_request(
-        request.method,
-        url,
-        headers=request.headers.raw,
-        content=request_body,
-        timeout=timeout,
+        request.method, url, headers=headers, content=request_body, timeout=timeout
     )
-    if "accept-encoding" not in request.headers:
+    if not any(name == b"accept-encoding" for name, _ in headers):
         inf_serv_req.headers.pop("accept-encoding", None)
 
     # Wait a bit for inference server to start
@@ -79,14 +166,12 @@ async def proxy_http(request: Request):
                     raise ModelLoadFailed("Model load failed")
                 resp = await client.send(inf_serv_req, stream=True)
 
-                response_body = (
-                    await _read_raw_response_body(resp)
-                    if resp.status_code == 503
-                    else None
-                )
-                if response_body is not None and _is_model_not_ready(
-                    resp, response_body
-                ):
+                try:
+                    model_not_ready = await _is_model_not_ready(resp)
+                except BaseException:
+                    await _close_proxy_response(resp)
+                    raise
+                if model_not_ready:
                     # If this is a health check request, don't raise an error so that a stack
                     # trace isn't logged upon deploying a model with a long load time.
                     if _is_health_check(path):
@@ -113,13 +198,7 @@ async def proxy_http(request: Request):
                     return JSONResponse(error_msg, 503)
                 raise exp
 
-    if response_body is None:
-        if _is_streaming_response(resp):
-            return StreamingResponse(
-                resp.aiter_bytes(), media_type="application/octet-stream"
-            )
-        response_body = await _read_raw_response_body(resp)
-    return Response(response_body, resp.status_code, resp.headers)
+    return _ProxyResponse(resp)
 
 
 def inference_retries(
@@ -281,23 +360,22 @@ async def stop_inference_server(request: Request) -> dict[str, str]:
     return {"msg": "Inference server stopped successfully"}
 
 
-async def _read_raw_response_body(resp: httpx.Response) -> bytes:
-    if resp.is_stream_consumed:
-        return resp.content
-    # Keep the body in the representation described by the upstream headers.
-    return b"".join([chunk async for chunk in resp.aiter_raw()])
-
-
-def _is_model_not_ready(resp: httpx.Response, body: bytes) -> bool:
-    decoded = httpx.Response(resp.status_code, headers=resp.headers, content=body)
-    return b"model is not ready" in decoded.content
-
-
-def _is_streaming_response(resp) -> bool:
-    for header_name, value in resp.headers.items():
-        if header_name.lower() == "transfer-encoding" and value.lower() == "chunked":
-            return True
-    return False
+async def _is_model_not_ready(resp: httpx.Response) -> bool:
+    # The inference server emits a short, unencoded JSON readiness error.
+    if (
+        resp.status_code != 503
+        or resp.headers.get("content-encoding", "identity").lower() != "identity"
+    ):
+        return False
+    length = resp.headers.get("content-length", "")
+    if "transfer-encoding" in resp.headers or not (
+        0 < len(length) <= 4
+        and length.isascii()
+        and length.isdigit()
+        and int(length) <= 4096
+    ):
+        return False
+    return b"model is not ready" in await resp.aread()
 
 
 def _reroute_if_health_check(path: str) -> str:
