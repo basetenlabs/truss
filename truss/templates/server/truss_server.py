@@ -16,6 +16,10 @@ import uvicorn
 import yaml
 from _truss_common import errors, tracing
 from _truss_common.schema import TrussSchema
+from _truss_common.zstd_request_middleware import (
+    ZSTD_REQUEST_DECOMPRESSION_AVAILABLE,
+    ZstdRequestMiddleware,
+)
 from _truss_shared import log_config, serialization
 from _truss_shared.log_config import chain_request_id_context, request_id_context
 from _truss_shared.secrets_resolver import SecretsResolver
@@ -561,6 +565,17 @@ class TrussServer:
         # Above `exception_handlers` only triggers on exact exception classes.
         # This here is a fallback to add our custom headers in all other cases.
         app.add_exception_handler(Exception, errors.exception_handler)
+
+        zstd_opt_in = os.getenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", "")
+        if zstd_opt_in.strip().lower() in {"1", "true"}:
+            if ZSTD_REQUEST_DECOMPRESSION_AVAILABLE:
+                app.add_middleware(ZstdRequestMiddleware)
+            else:
+                logging.getLogger(__name__).warning(
+                    "TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION is set, but zstd "
+                    "request decompression requires Python >= 3.10 and "
+                    "starlette-native-compression; skipping."
+                )
 
         # Unregister default prometheus metrics collectors
         REGISTRY.unregister(process_collector.PROCESS_COLLECTOR)

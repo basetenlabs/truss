@@ -3763,6 +3763,19 @@ wheels = [
 ]
 
 [[package]]
+name = "starlette-native-compression"
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ec/f3/39a54926e852374bc6d4141590c88c3096a003096f11e73170c852c1c600/starlette_native_compression-0.1.1.tar.gz", hash = "sha256:7af23c6f262e857abb92332e4109a5d712cac924b7ea1c78a89e41fcc2a7f46d", size = 14620, upload-time = "2026-12-08T02:29:15.971Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e1/3d/7e7dce6d5c9f85aa372b736077dccd6d27c977d24503c0d3fa93d60a48b1/starlette_native_compression-0.1.1-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:3bac9140450e30b1cfa97c1fc810d1a8474db1db674aa31194cfaac2f68be00c", size = 1434647, upload-time = "2026-12-08T02:29:08.882Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/ea/5ea2b64e78ed8f6207596d43022a15e9da74a498be84daf75f08b87f6abc/starlette_native_compression-0.1.1-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:b59ccd02e67dd30821a370dbb57cd654303c278176cbf3af3dfc5041fc38f0c2", size = 1378012, upload-time = "2026-12-08T02:29:10.428Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/f6/dc6d9714d3dede76bb80825d4619b6640e4e05174271602d2b8ec0d6500b/starlette_native_compression-0.1.1-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:7acfba27f69d35861f74bd2638dc453494b7189fec5e0522d448c067d7d827b0", size = 1595759, upload-time = "2026-12-08T02:29:12.107Z" },
+    { url = "https://files.pythonhosted.org/packages/53/41/90860f8c8ca715f0e1ceedd1834e3079c5b3ea0ad403f5aa4dc5e26eff97/starlette_native_compression-0.1.1-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:86a776c3dad5df1a1b861d92b19ee305b73991ee4766c25e31a1010576bcfec3", size = 1572230, upload-time = "2026-12-08T02:29:13.511Z" },
+    { url = "https://files.pythonhosted.org/packages/41/27/6e153bbf34f0ef062db027e1349728fb1055769ada08bdfd8fb9bf6d3d15/starlette_native_compression-0.1.1-cp310-abi3-win_amd64.whl", hash = "sha256:7f651c296c96a2eb1a548ea84388fc254813aacce3beef10f7c4da4f63080d3b", size = 1210591, upload-time = "2026-12-08T02:29:14.792Z" },
+]
+
+[[package]]
 name = "tenacity"
 version = "9.1.2"
 source = { registry = "https://pypi.org/simple" }
@@ -3946,6 +3959,7 @@ dev-server = [
     { name = "opentelemetry-exporter-otlp" },
     { name = "opentelemetry-sdk" },
     { name = "prometheus-client" },
+    { name = "starlette-native-compression", marker = "python_full_version >= '3.10'" },
     { name = "uvicorn" },
     { name = "uvloop", marker = "sys_platform != 'win32'" },
     { name = "websockets" },
@@ -4018,6 +4032,7 @@ dev-server = [
     { name = "opentelemetry-exporter-otlp", specifier = ">=1.25.0" },
     { name = "opentelemetry-sdk", specifier = ">=1.25.0" },
     { name = "prometheus-client", specifier = ">=0.21.1,<0.22" },
+    { name = "starlette-native-compression", marker = "python_full_version >= '3.10'", specifier = "==0.1.1" },
     { name = "uvicorn", specifier = ">=0.24.0" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.17.0" },
     { name = "websockets", specifier = ">=14.0" },

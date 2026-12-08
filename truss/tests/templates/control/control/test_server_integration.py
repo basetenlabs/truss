@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import random
 import signal
@@ -12,11 +14,25 @@ from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from typing import Callable
 
+import msgpack
 import psutil
 import pytest
 import requests
 import websockets
 from prometheus_client.parser import text_string_to_metric_families
+
+try:
+    from starlette_native_compression import _native
+except ImportError:  # pragma: no cover - Python < 3.10
+    _native = None
+
+
+def _zstd_compress(body: bytes) -> bytes:
+    async def _compress() -> bytes:
+        return await _native.compress(body, "zstd")
+
+    return asyncio.run(_compress())
+
 
 PATCH_PING_MAX_DELAY_SECS = 3
 # Child-process cleanup can take 30 seconds before the inference server stops.
@@ -81,7 +97,12 @@ class ControlServerDetails:
 
 
 @pytest.fixture
-def control_server(truss_control_container_fs):
+def control_server(truss_control_container_fs, monkeypatch, request):
+    if hasattr(request, "param"):
+        if request.param is None:
+            monkeypatch.delenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", raising=False)
+        else:
+            monkeypatch.setenv("TRUSS_ENABLE_ZSTD_REQUEST_DECOMPRESSION", request.param)
     with _configured_control_server(truss_control_container_fs) as server:
         yield server
 
@@ -125,6 +146,56 @@ class Model:
         inputs = list(range(0, num_requests))
         predictions = p.map(predict, inputs)
         assert predictions == inputs
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    _native is None or sys.version_info < (3, 10),
+    reason="starlette-native-compression requires Python >= 3.10",
+)
+@pytest.mark.parametrize(
+    ("control_server", "enabled"),
+    [(None, False), ("false", False), ("1", True)],
+    indirect=["control_server"],
+    ids=["unset", "disabled", "enabled"],
+)
+def test_zstd_requests_at_inference_and_live_reload(
+    control_server: ControlServerDetails, enabled: bool
+):
+    _patch(
+        """
+class Model:
+    def predict(self, model_input):
+        return model_input
+""",
+        control_server,
+    )
+    payload = {"text": "hello world" * 8192}
+
+    for port in (
+        control_server.control_server_port,
+        control_server.inference_server_port,
+    ):
+        for media_type, body, deserialize in (
+            ("application/json", json.dumps(payload).encode(), json.loads),
+            ("application/octet-stream", msgpack.packb(payload), msgpack.unpackb),
+        ):
+            # Without opt-in the request body reaches the model parser as sent.
+            if enabled:
+                body = _zstd_compress(body)
+            response = requests.post(
+                f"http://localhost:{port}/v1/models/model:predict",
+                headers={
+                    "Content-Encoding": "zstd",
+                    "Content-Type": media_type,
+                    "Accept-Encoding": "zstd",
+                },
+                data=body,
+                timeout=30,
+            )
+            assert response.status_code == 200
+            assert deserialize(response.content) == payload
+            assert "content-encoding" not in response.headers
 
 
 @pytest.mark.integration
