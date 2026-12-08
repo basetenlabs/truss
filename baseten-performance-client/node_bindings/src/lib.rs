@@ -13,10 +13,10 @@ use baseten_performance_client_core::{
 
 use async_trait::async_trait;
 use futures::stream::{self, AbortHandle, Abortable, StreamExt, TryStreamExt};
-use napi::bindgen_prelude::Promise;
-use napi::threadsafe_function::{ErrorStrategy, ThreadSafeCallContext, ThreadsafeFunction};
-use napi::{CallContext, Env, JsFunction, JsObject, JsSymbol};
-use napi_derive::{js_function, napi};
+use napi::bindgen_prelude::{Function, Object, Promise, PromiseRaw};
+use napi::threadsafe_function::ThreadsafeFunction;
+use napi::{Env, Status};
+use napi_derive::napi;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
@@ -71,7 +71,7 @@ const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
   }
   return (refusedToken) => {
     try {
-      const options = refusedToken === undefined ? {} : { refusedToken }
+      const options = refusedToken == null ? {} : { refusedToken }
       return Promise.resolve(credentials.accessToken(options)).then(
         (accessToken) => typeof accessToken?.token === 'string'
           ? { token: accessToken.token }
@@ -86,23 +86,16 @@ const SETTLE_CREDENTIALS_JS: &str = r#"(credentials) => {
 
 /// Asks JS `credentials.accessToken()` on the main thread for the bearer token of each request.
 struct JsCredentials {
-  settled_access_token: ThreadsafeFunction<Option<String>, ErrorStrategy::Fatal>,
+  settled_access_token:
+    ThreadsafeFunction<Option<String>, Promise<JsonValue>, Option<String>, Status, false, true>,
 }
 
 impl JsCredentials {
-  fn new(env: &Env, credentials: JsObject) -> napi::Result<Self> {
-    let settle: JsFunction = env.run_script(SETTLE_CREDENTIALS_JS)?;
-    let settled: JsFunction = settle.call(None, &[credentials])?.try_into()?;
-    let mut settled_access_token =
-      settled.create_threadsafe_function(0, |ctx: ThreadSafeCallContext<Option<String>>| {
-        let refused_token = match ctx.value {
-          Some(token) => ctx.env.create_string(&token)?.into_unknown(),
-          None => ctx.env.get_undefined()?.into_unknown(),
-        };
-        Ok(vec![refused_token])
-      })?;
-    // The credentials alone must not keep the Node.js process alive.
-    settled_access_token.unref(env)?;
+  fn new(env: &Env, credentials: Object) -> napi::Result<Self> {
+    let settle: Function<Object, Function<Option<String>, Promise<JsonValue>>> =
+      env.run_script(SETTLE_CREDENTIALS_JS)?;
+    let settled = settle.call(credentials)?;
+    let settled_access_token = settled.build_threadsafe_function().weak::<true>().build()?;
     Ok(Self {
       settled_access_token,
     })
@@ -274,7 +267,6 @@ pub struct BatchPostResponse {
   pub total_time: f64,
 }
 
-/// User-facing configuration for request processing with budget percentages.
 /// One completed request. Duration is measured in seconds.
 #[napi(object)]
 #[derive(Serialize)]
@@ -286,7 +278,8 @@ pub struct BatchPostItem {
   pub duration: f64,
 }
 
-struct BatchPostIterator {
+#[napi]
+pub struct BatchPostIterator {
   stream: Arc<Mutex<Option<BatchPostStream>>>,
   abort: AbortHandle,
 }
@@ -297,49 +290,52 @@ impl Drop for BatchPostIterator {
   }
 }
 
-#[js_function(0)]
-fn batch_post_iterator_self(ctx: CallContext) -> napi::Result<JsObject> {
-  ctx.this()
-}
+#[napi]
+impl BatchPostIterator {
+  #[napi(well_known_symbol = "asyncIterator")]
+  pub fn iterator(&self) -> &Self {
+    self
+  }
 
-#[js_function(0)]
-fn batch_post_iterator_next(ctx: CallContext) -> napi::Result<JsObject> {
-  let iterator = ctx.this::<JsObject>()?;
-  let stream = Arc::clone(&ctx.env.unwrap::<BatchPostIterator>(&iterator)?.stream);
-  ctx.env.spawn_future(async move {
-    let mut slot = stream.lock().await;
-    let Some(mut batch) = slot.take() else {
-      return Ok(serde_json::json!({ "done": true }));
-    };
-    let Some(item) = batch.next().await else {
-      return Ok(serde_json::json!({ "done": true }));
-    };
-    let item = item.map_err(convert_core_error_to_napi_error)?;
-    let data = serde_json::to_value(item.data)
-      .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
-    let response = BatchPostItem {
-      index: item.index as u32,
-      data,
-      response_headers: item.response_headers,
-      duration: item.duration.as_secs_f64(),
-    };
-    let value = serde_json::to_value(response)
-      .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
-    *slot = Some(batch);
-    Ok(serde_json::json!({ "done": false, "value": value }))
-  })
-}
+  #[napi(ts_return_type = "Promise<IteratorResult<BatchPostItem>>")]
+  pub fn next<'env>(&self, env: &'env Env) -> napi::Result<PromiseRaw<'env, JsonValue>> {
+    let stream = Arc::clone(&self.stream);
+    env.spawn_future(async move {
+      let mut slot = stream.lock().await;
+      let Some(mut batch) = slot.take() else {
+        return Ok(serde_json::json!({ "done": true }));
+      };
+      let Some(item) = batch.next().await else {
+        return Ok(serde_json::json!({ "done": true }));
+      };
+      let item = item.map_err(convert_core_error_to_napi_error)?;
+      let data = serde_json::to_value(item.data)
+        .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
+      let response = BatchPostItem {
+        index: item.index as u32,
+        data,
+        response_headers: item.response_headers,
+        duration: item.duration.as_secs_f64(),
+      };
+      let value = serde_json::to_value(response)
+        .map_err(|e| create_napi_error(&format!("Serialization error: {e}")))?;
+      *slot = Some(batch);
+      Ok(serde_json::json!({ "done": false, "value": value }))
+    })
+  }
 
-#[js_function(0)]
-fn batch_post_iterator_return(ctx: CallContext) -> napi::Result<JsObject> {
-  let iterator = ctx.this::<JsObject>()?;
-  let iterator = ctx.env.unwrap::<BatchPostIterator>(&iterator)?;
-  iterator.abort.abort();
-  let stream = Arc::clone(&iterator.stream);
-  ctx.env.spawn_future(async move {
-    stream.lock().await.take();
-    Ok(serde_json::json!({ "done": true }))
-  })
+  #[napi(
+    js_name = "return",
+    ts_return_type = "Promise<IteratorResult<BatchPostItem>>"
+  )]
+  pub fn close<'env>(&self, env: &'env Env) -> napi::Result<PromiseRaw<'env, JsonValue>> {
+    self.abort.abort();
+    let stream = Arc::clone(&self.stream);
+    env.spawn_future(async move {
+      stream.lock().await.take();
+      Ok(serde_json::json!({ "done": true }))
+    })
+  }
 }
 
 /// CancellationToken for cancelling async operations
@@ -719,7 +715,7 @@ impl PerformanceClient {
     #[napi(
       ts_arg_type = "{ accessToken(options: { signal?: AbortSignal; refusedToken?: string }): Promise<{ token: string }> }"
     )]
-    credentials: Option<JsObject>,
+    credentials: Option<Object>,
   ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
     let wrapper = client_wrapper.map(|c| Arc::clone(&c.inner));
@@ -886,7 +882,7 @@ impl PerformanceClient {
   #[napi(js_name = "batchSystemOne")]
   pub async fn batch_system_one(
     &self,
-    requests: Vec<JsonValue>,
+    #[napi(ts_arg_type = "Array<Record<string, JsonValue>>")] requests: Vec<JsonValue>,
     preference: Option<&RequestProcessingPreference>,
   ) -> napi::Result<serde_json::Value> {
     self
@@ -903,12 +899,11 @@ impl PerformanceClient {
   #[napi(ts_return_type = "AsyncIterableIterator<BatchPostItem>")]
   pub fn batch_post_as_completed(
     &self,
-    env: Env,
     url_path: String,
     payloads: Vec<JsonValue>,
     preference: Option<&RequestProcessingPreference>,
     method: Option<String>,
-  ) -> napi::Result<JsObject> {
+  ) -> napi::Result<BatchPostIterator> {
     if payloads.is_empty() {
       return Err(create_napi_error("Payloads list cannot be empty"));
     }
@@ -921,33 +916,12 @@ impl PerformanceClient {
     })
     .try_flatten();
     let (abort, registration) = AbortHandle::new_pair();
-    let state = BatchPostIterator {
+    Ok(BatchPostIterator {
       stream: Arc::new(Mutex::new(Some(
         Abortable::new(batch, registration).boxed(),
       ))),
       abort,
-    };
-
-    let mut iterator = env.create_object()?;
-    let symbol = env
-      .get_global()?
-      .get_named_property::<JsFunction>("Symbol")?
-      .coerce_to_object()?;
-    let async_iterator = symbol.get_named_property::<JsSymbol>("asyncIterator")?;
-    iterator.set_property(
-      async_iterator,
-      env.create_function("asyncIterator", batch_post_iterator_self)?,
-    )?;
-    iterator.set_named_property(
-      "next",
-      env.create_function("next", batch_post_iterator_next)?,
-    )?;
-    iterator.set_named_property(
-      "return",
-      env.create_function("return", batch_post_iterator_return)?,
-    )?;
-    env.wrap(&mut iterator, state)?;
-    Ok(iterator)
+    })
   }
 
   // TODO: This JSON-compatible return type cannot preserve MessagePack binary, invalid UTF-8

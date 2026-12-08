@@ -555,31 +555,28 @@ class PerformanceClient:
     def __init__(
         self,
         base_url: builtins.str,
-        api_key: typing.Optional[builtins.str] = None,
+        api_key: typing.Optional[
+            typing.Union[builtins.str, typing.Callable[[], builtins.str]]
+        ] = None,
         http_version: builtins.int = 1,
         client_wrapper: typing.Optional[HttpClientWrapper] = None,
         proxy: typing.Optional[builtins.str] = None,
         endpoint_pool: typing.Optional[EndpointPool] = None,
-        credentials: typing.Optional[typing.Any] = None,
     ) -> None:
         """
         Initialize the sync client with the API base URL and optional API key.
 
         Args:
             base_url: The base URL of the API.
-            api_key: The API key. If not provided, environment variables will be checked.
+            api_key: A bearer string or a synchronous zero-argument callable returning one.
+                Each client caches callable results for 15 seconds. An override bypasses
+                the callable. If omitted, the client reads the key from the environment.
             http_version: Defaults to 1 for HTTP/1.1. If set to 2, uses HTTP/2.
                 Under high concurrency, HTTP/1.1 delivers better performance and is the better default choice.
             client_wrapper: Optional HttpClientWrapper instance to reuse connection pooling
                 across multiple PerformanceClient instances.
             proxy: Optional proxy URL to route all HTTP requests through (e.g., "http://proxy:8080").
             endpoint_pool: Optional EndpointPool for weighted endpoint routing and background health checks.
-            credentials: Optional object shaped like `baseten.client.Credentials`, such as
-                `baseten.client.WorkloadIdentityCredentials`, for short-lived tokens. Its
-                `access_token(options)` is called from a worker thread before every HTTP attempt
-                and must be synchronous; the SDK's credentials cache the token and refresh it
-                before it expires. Cannot be combined with `api_key`, and environment variables
-                are not read.
 
         Example:
             >>> client = PerformanceClient(base_url="https://example.api.baseten.co/sync", api_key="your_key", http_version=1)
@@ -609,7 +606,7 @@ class PerformanceClient:
     @property
     def api_key(self) -> builtins.str:
         """
-        Returns the configured API key. Raises ValueError for a client created with `credentials`.
+        Returns the configured API key. Raises ValueError for a client created with a callable `api_key`.
 
         Example:
             >>> print(client.api_key)
@@ -764,8 +761,8 @@ class PerformanceClient:
             url_path: The specific API path to send requests to (e.g., "/v1/custom_endpoint").
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
-                      A `bytes` item must be UTF-8 encoded JSON (e.g. from orjson.dumps). It is
-                      sent byte for byte in JSON mode and converted to MessagePack in MessagePack mode.
+                      A bytes item is already encoded in request_body_format: UTF-8 JSON by default,
+                      or packed MessagePack in msgpack mode. Its contents are sent unchanged.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".
@@ -935,6 +932,7 @@ class PerformanceClient:
     ) -> AsyncBatchPostIterator:
         """Yield one response per request in completion order.
 
+        Byte payloads must already be encoded in the selected request body format.
         Each result carries the input index. Await aclose() to stop outstanding
         requests when leaving the iteration early.
         """
@@ -957,8 +955,8 @@ class PerformanceClient:
             url_path: The specific API path to send requests to (e.g., "/v1/custom_endpoint").
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
-                      A `bytes` item must be UTF-8 encoded JSON (e.g. from orjson.dumps). It is
-                      sent byte for byte in JSON mode and converted to MessagePack in MessagePack mode.
+                      A bytes item is already encoded in request_body_format: UTF-8 JSON by default,
+                      or packed MessagePack in msgpack mode. Its contents are sent unchanged.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".

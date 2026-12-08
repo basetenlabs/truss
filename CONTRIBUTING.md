@@ -1,12 +1,12 @@
 ## Contributing
 
-Truss was first created at [Baseten](https://baseten.co), but as an open and living project eagerly accepts contributions of all kinds from the broader developer community. Please note that all participation with Truss falls under our [code of conduct](CODE_OF_CONDUCT.md).
+All participation with Truss falls under our [code of conduct](CODE_OF_CONDUCT.md).
 
-We use GitHub features for project management on Truss:
+## Contribution policy
 
-* For bugs and feature requests, [file an issue](https://github.com/basetenlabs/truss/issues).
-* For changes and updates, create a [pull request](https://github.com/basetenlabs/truss/pulls).
-* To view and comment on the roadmap, [check the projects tab](https://github.com/orgs/basetenlabs/projects/3).
+We only accept contributions from users of Truss (in practice, Baseten users) whose changes come from their own use of the project. Given the cost of review and maintenance, we don't accept unsolicited contributions from non-users, such as changes found by scanning the codebase with AI or other tools. We may ask how you use Truss and close pull requests that don't meet this policy.
+
+Report security issues through our [vulnerability disclosure policy](https://www.baseten.co/security/vdp/), not GitHub issues or pull requests.
 
 ## Local development
 
@@ -50,5 +50,3 @@ uv run git commit
 ## Documentation
 
 To learn about Truss see the [official documentation](https://docs.baseten.co/truss/overview).
-
-Contributions to documentation are very welcome! Simply edit the appropriate markdown files in the `docs/` folder and make a pull request. For larger changes, tutorials, or any questions please contact [team@trussml.com](mailto:team@trussml.com).

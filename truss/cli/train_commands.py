@@ -191,6 +191,11 @@ def _resolve_team_name(
     help="Run on interruptible spot capacity (overrides availability_model in the config). "
     "You are responsible for checkpointing your own progress.",
 )
+@click.option(
+    "--runtime-oidc",
+    is_flag=True,
+    help="Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container.",
+)
 @common.common_options()
 def push_training_job(
     config: Path,
@@ -205,6 +210,7 @@ def push_training_job(
     entrypoint: Optional[str],
     priority: Optional[int],
     spot: bool,
+    runtime_oidc: bool,
 ):
     """Run a training job"""
     from truss_train import deployment, loader
@@ -243,6 +249,7 @@ def push_training_job(
                 entrypoint=entrypoint,
                 priority=priority,
                 spot=spot,
+                runtime_oidc=runtime_oidc,
             )
 
     # Note: This post create logic needs to happen outside the context

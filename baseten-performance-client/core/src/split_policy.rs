@@ -838,57 +838,41 @@ impl Splittable<String> for Vec<String> {
             SplitPolicy::MaxCharsOrBatchPerRequest {
                 max_chars,
                 max_batch_size,
-            } => {
-                let mut batches = Vec::new();
-                if self.is_empty() {
-                    return batches;
-                }
-
-                let mut current_batch = Vec::new();
-                let mut current_chars = 0;
-
-                for item in self {
-                    let item_chars = Self::char_count(item);
-
-                    // If an item itself is larger than max_chars, it becomes its own batch.
-                    if item_chars > *max_chars {
-                        // First, push the current batch if it's not empty.
-                        if !current_batch.is_empty() {
-                            batches.push(current_batch);
-                            current_batch = Vec::new();
-                            current_chars = 0;
-                        }
-                        // Then, push the large item as its own batch.
-                        batches.push(vec![item.clone()]);
-                        continue;
-                    }
-
-                    // Start a new batch if the current one is full or adding the new item would exceed the char limit.
-                    if !current_batch.is_empty()
-                        && (current_batch.len() >= *max_batch_size
-                            || current_chars + item_chars > *max_chars)
-                    {
-                        batches.push(current_batch);
-                        current_batch = Vec::new();
-                        current_chars = 0;
-                    }
-
-                    current_batch.push(item.clone());
-                    current_chars += item_chars;
-                }
-
-                if !current_batch.is_empty() {
-                    batches.push(current_batch);
-                }
-
-                batches
-            }
+            } => split_texts(self.iter().cloned(), *max_batch_size, Some(*max_chars)),
         }
     }
 
     fn char_count(item: &String) -> usize {
         item.chars().count()
     }
+}
+
+pub(crate) fn split_texts<T: AsRef<str>>(
+    inputs: impl Iterator<Item = T>,
+    max_batch_size: usize,
+    max_chars: Option<usize>,
+) -> Vec<Vec<T>> {
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut batch_chars = 0;
+
+    for input in inputs {
+        let chars = max_chars.map_or(0, |_| input.as_ref().chars().count());
+        if !batch.is_empty()
+            && (batch.len() >= max_batch_size
+                || max_chars.is_some_and(|limit| batch_chars + chars > limit))
+        {
+            batches.push(std::mem::take(&mut batch));
+            batch_chars = 0;
+        }
+        batch.push(input);
+        batch_chars += chars;
+    }
+
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    batches
 }
 
 /// Implementation for CoreOpenAIEmbeddingsResponse

@@ -4,29 +4,29 @@ use baseten_performance_client_core::{
     BatchPostStream, CancellationToken as CoreCancellationToken, ClientError,
     CoreClassificationResponse, CoreClassificationResult, CoreEmbeddingVariant,
     CoreOpenAIEmbeddingData, CoreOpenAIEmbeddingsResponse, CoreOpenAIUsage, CoreRerankResponse,
-    CoreRerankResult, Credential, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
+    CoreRerankResult, Endpoint as CoreEndpoint, EndpointConfig as CoreEndpointConfig,
     EndpointPool as CoreEndpointPool, EndpointPoolConfig, HeaderMap,
     HttpClientWrapper as HttpClientWrapperRs, PerformanceClientCore, RequestBodyFormat,
     RequestCompression, RequestProcessingPreference as RustRequestProcessingPreference,
-    TokenProvider, DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES,
-    DEFAULT_REQUEST_TIMEOUT_S, DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE,
-    INITIAL_BACKOFF_MS, RETRY_BUDGET_PERCENTAGE,
+    DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT_S,
+    DEFAULT_TIMEOUT_IS_NO_VOTE, HEDGE_BUDGET_PERCENTAGE, INITIAL_BACKOFF_MS,
+    RETRY_BUDGET_PERCENTAGE,
 };
 
-use async_trait::async_trait;
 use baseten_performance_client_core::http_client::BatchPayload;
 use futures::stream::{self, AbortHandle, Abortable, StreamExt, TryStreamExt};
-use ndarray::Array2;
+use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2};
 use once_cell::sync::Lazy;
 use pyo3::exceptions::{PyStopAsyncIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict, PyType};
+use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
+use pyo3::types::{PyBytes, PyString, PyType};
+use pyo3::IntoPyObjectExt;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 
@@ -58,9 +58,9 @@ static GLOBAL_RUNTIME: Lazy<Arc<Runtime>> = Lazy::new(|| {
 
 /// Run a future with Ctrl+C cancellation support.
 /// When Ctrl+C is received, the future is dropped, triggering JoinSetGuard cleanup.
-async fn run_with_ctrl_c<F, T>(future: F) -> Result<T, ClientError>
+async fn run_with_ctrl_c<F, T>(future: F) -> PyResult<T>
 where
-    F: std::future::Future<Output = Result<T, ClientError>>,
+    F: std::future::Future<Output = PyResult<T>>,
 {
     tokio::select! {
         biased;
@@ -74,63 +74,11 @@ where
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         } => {
-            Err(ClientError::Cancellation("Interrupted by Ctrl+C".to_string()))
+            Err(PyValueError::new_err("Interrupted by Ctrl+C"))
         }
 
         // Run the actual future
         result = future => result,
-    }
-}
-
-/// Gets the bearer token of each request from Python `credentials`, any object shaped like
-/// `baseten.client.Credentials`: `access_token(options)` returning an object with a `token` str.
-/// Duck-typed so this package does not depend on the baseten SDK.
-const ASYNC_CREDENTIALS_MESSAGE: &str = "credentials.access_token must be synchronous; pass sync \
-     credentials, such as WorkloadIdentityCredentials rather than AsyncWorkloadIdentityCredentials";
-
-struct PyCredentials {
-    credentials: Arc<Py<PyAny>>,
-}
-
-impl PyCredentials {
-    fn access_token(
-        py: Python<'_>,
-        credentials: &Py<PyAny>,
-        refused_token: Option<String>,
-    ) -> PyResult<String> {
-        // Mirrors baseten.client.AccessTokenOptions.
-        let fields = PyDict::new(py);
-        fields.set_item("refused_token", refused_token)?;
-        let options = py
-            .import("types")?
-            .getattr("SimpleNamespace")?
-            .call((), Some(&fields))?;
-        let access_token = credentials.call_method1(py, "access_token", (options,))?;
-        let access_token = access_token.bind(py);
-        if access_token.hasattr("__await__")? {
-            if access_token.hasattr("close")? {
-                access_token.call_method0("close")?;
-            }
-            return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
-        }
-        access_token.getattr("token")?.extract::<String>()
-    }
-}
-
-#[async_trait]
-impl TokenProvider for PyCredentials {
-    async fn token(&self, refused_token: Option<String>) -> Result<String, ClientError> {
-        let credentials = Arc::clone(&self.credentials);
-        // A blocking thread waits for the GIL, so a busy interpreter cannot stall a runtime worker.
-        tokio::task::spawn_blocking(move || {
-            Python::with_gil(|py| Self::access_token(py, &credentials, refused_token)).map_err(
-                |err| ClientError::Network(format!("credentials.access_token failed: {err}")),
-            )
-        })
-        .await
-        .map_err(|err| {
-            ClientError::Network(format!("credentials.access_token task failed: {err}"))
-        })?
     }
 }
 
@@ -152,11 +100,10 @@ struct OpenAIEmbeddingData {
 #[pymethods]
 impl OpenAIEmbeddingData {
     #[getter]
-    #[allow(deprecated)]
-    fn embedding(&self, py: Python) -> PyObject {
+    fn embedding(&self, py: Python) -> PyResult<Py<PyAny>> {
         match &self.embedding_internal {
-            CoreEmbeddingVariant::Base64(s) => s.to_object(py),
-            CoreEmbeddingVariant::FloatVector(v) => v.to_object(py),
+            CoreEmbeddingVariant::Base64(s) => s.into_py_any(py),
+            CoreEmbeddingVariant::FloatVector(v) => v.into_py_any(py),
         }
     }
 }
@@ -267,14 +214,13 @@ impl OpenAIEmbeddingsResponse {
             .map_err(|e| {
                 PyValueError::new_err(format!("Failed to create ndarray from embeddings: {}", e))
             })?;
-        #[allow(deprecated)]
         Ok(array.into_pyarray(py))
     }
 }
 
 // --- Rerank Response Types ---
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 struct RerankResult {
     #[pyo3(get)]
     index: usize,
@@ -338,7 +284,7 @@ impl RerankResponse {
 
 // --- Classification Response Types ---
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 struct ClassificationResult {
     #[pyo3(get)]
     label: String,
@@ -404,17 +350,17 @@ impl ClassificationResponse {
 // --- Batch Post Response Types ---
 #[pyclass(get_all)]
 struct BatchPostResponse {
-    data: Vec<PyObject>,
+    data: Vec<Py<PyAny>>,
     total_time: f64,
     individual_request_times: Vec<f64>,
-    response_headers: Vec<PyObject>,
+    response_headers: Vec<Py<PyAny>>,
 }
 
 /// One completed request from an asynchronous batch POST.
 #[pyclass(get_all)]
 struct BatchPostItem {
     index: usize,
-    data: PyObject,
+    data: Py<PyAny>,
     response_headers: std::collections::HashMap<String, String>,
     duration: f64,
 }
@@ -449,7 +395,7 @@ impl AsyncBatchPostIterator {
                 .await
                 .ok_or_else(|| PyStopAsyncIteration::new_err(()))?
                 .map_err(PerformanceClient::convert_core_error_to_py_err)?;
-            let response = Python::with_gil(|py| -> PyResult<_> {
+            let response = Python::attach(|py| -> PyResult<_> {
                 let data = pythonize::pythonize(py, &item.data)
                     .map_err(|error| {
                         PyValueError::new_err(format!(
@@ -484,7 +430,7 @@ impl AsyncBatchPostIterator {
     }
 }
 
-#[pyclass(name = "HttpClientWrapper")]
+#[pyclass(from_py_object, name = "HttpClientWrapper")]
 #[derive(Clone)]
 struct HttpClientWrapper {
     inner: Arc<HttpClientWrapperRs>,
@@ -505,7 +451,7 @@ impl HttpClientWrapper {
     }
 }
 
-#[pyclass(name = "Endpoint")]
+#[pyclass(from_py_object, name = "Endpoint")]
 #[derive(Clone)]
 struct PyEndpoint {
     inner: CoreEndpoint,
@@ -607,7 +553,7 @@ impl PyEndpointPool {
 /// User-facing configuration for request processing with budget percentages.
 /// CancellationToken for cancelling async operations
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 pub struct CancellationToken {
     inner: CoreCancellationToken,
 }
@@ -635,7 +581,7 @@ impl CancellationToken {
 
 /// Explicit caller-owned W3C parent context.
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(from_py_object)]
 pub struct TraceContext {
     #[pyo3(get)]
     pub traceparent: String,
@@ -771,14 +717,6 @@ impl RequestProcessingPreference {
             request_body_format: Some(self.request_body_format),
         }
     }
-}
-
-fn rust_preference_from_py(
-    preference: Option<&RequestProcessingPreference>,
-) -> RustRequestProcessingPreference {
-    preference
-        .map(RequestProcessingPreference::to_rust_preference)
-        .unwrap_or_default()
 }
 
 fn parse_compression(value: Option<String>) -> PyResult<Option<RequestCompression>> {
@@ -930,13 +868,63 @@ impl RequestProcessingPreference {
     }
 }
 
+struct TokenProvider {
+    callback: Py<PyAny>,
+    cached: std::sync::Mutex<Option<(Instant, String)>>,
+}
+
+impl TokenProvider {
+    fn token(&self, py: Python<'_>) -> PyResult<String> {
+        let started = Instant::now();
+        if let Some((stored, token)) = &*self.cached.lock().unwrap() {
+            if stored.elapsed() < Duration::from_secs(15) {
+                return Ok(token.clone());
+            }
+        }
+
+        // The provider can release the GIL. Run it outside the cache lock.
+        let token = self.callback.call0(py)?.extract::<String>(py)?;
+        if token.is_empty() {
+            return Err(PyValueError::new_err(
+                "api_key callable returned an empty token",
+            ));
+        }
+        let mut cached = self.cached.lock().unwrap();
+        // An overlapping lookup that started later may already have published its token.
+        if cached
+            .as_ref()
+            .map_or(true, |(stored, _)| *stored < started)
+        {
+            *cached = Some((started, token.clone()));
+        }
+        Ok(token)
+    }
+}
+
 #[pyclass]
 struct PerformanceClient {
     core_client: PerformanceClientCore,
+    token_provider: Option<TokenProvider>,
     runtime: Arc<Runtime>,
 }
 
 impl PerformanceClient {
+    fn preference_for_call(
+        &self,
+        py: Python<'_>,
+        preference: Option<&RequestProcessingPreference>,
+    ) -> PyResult<RustRequestProcessingPreference> {
+        let mut preference = preference
+            .map(RequestProcessingPreference::to_rust_preference)
+            .unwrap_or_default();
+        if preference.primary_api_key_override.is_none() {
+            if let Some(provider) = &self.token_provider {
+                preference.primary_api_key_override = Some(provider.token(py)?);
+            }
+        }
+        Ok(preference)
+    }
+
     fn convert_core_error_to_py_err(err: ClientError) -> PyErr {
         match err {
             ClientError::LocalTimeout(msg, _) => {
@@ -959,12 +947,36 @@ impl PerformanceClient {
     }
 }
 
+// Extracted while Python already holds the GIL. The owner keeps the UTF-8
+// storage alive so the core can read it during detached serialization.
+struct PythonText(PyBackedStr);
+
+impl FromPyObject<'_, '_> for PythonText {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        PyBackedStr::extract(obj).map(Self)
+    }
+}
+
+impl AsRef<str> for PythonText {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl serde::Serialize for PythonText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_ref())
+    }
+}
+
 /// Runs with the GIL held: `bytes` items are only referenced, everything else is depythonized.
-fn collect_batch_payloads(py: Python, payloads: Vec<PyObject>) -> PyResult<Vec<BatchPayload>> {
+fn collect_batch_payloads(py: Python, payloads: Vec<Py<PyAny>>) -> PyResult<Vec<BatchPayload>> {
     let mut out = Vec::with_capacity(payloads.len());
     for (idx, py_obj) in payloads.into_iter().enumerate() {
         let bound_obj = py_obj.bind(py);
-        out.push(match bound_obj.downcast::<PyBytes>() {
+        out.push(match bound_obj.cast::<PyBytes>() {
             // No copy: the request body borrows the Python bytes object and keeps it alive.
             Ok(bytes) => {
                 BatchPayload::Raw(bytes::Bytes::from_owner(PyBackedBytes::from(bytes.clone())))
@@ -992,7 +1004,7 @@ fn convert_batch_responses<T: serde::Serialize>(
         response_headers: Vec::with_capacity(responses.len()),
     };
     for (index, (value, headers, duration)) in responses.into_iter().enumerate() {
-        let (data, headers) = Python::with_gil(|py| -> PyResult<_> {
+        let (data, headers) = Python::attach(|py| -> PyResult<_> {
             let data = pythonize::pythonize(py, &value).map_err(|error| {
                 PyValueError::new_err(format!(
                     "Failed to pythonize response data at index {index}: {error}"
@@ -1014,8 +1026,14 @@ fn convert_batch_responses<T: serde::Serialize>(
     Ok(response)
 }
 
-/// Checks that `bytes` payloads are UTF-8 JSON. Needs no GIL, so call it with the GIL released.
-fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> {
+/// Validate encoded JSON without the GIL. MessagePack bytes are supplied ready to send.
+fn validate_raw_batch_payloads(
+    payloads: &[BatchPayload],
+    format: RequestBodyFormat,
+) -> Result<(), String> {
+    if format == RequestBodyFormat::MessagePack {
+        return Ok(());
+    }
     for (idx, payload) in payloads.iter().enumerate() {
         if let BatchPayload::Raw(bytes) = payload {
             std::str::from_utf8(bytes)
@@ -1032,76 +1050,52 @@ fn validate_raw_batch_payloads(payloads: &[BatchPayload]) -> Result<(), String> 
 #[pymethods]
 impl PerformanceClient {
     #[new]
-    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, credentials = None))]
+    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None))]
     fn new(
-        py: Python<'_>,
         base_url: String,
-        api_key: Option<String>,
+        api_key: Option<&Bound<'_, PyAny>>,
         http_version: u8,
         client_wrapper: Option<HttpClientWrapper>,
         proxy: Option<String>,
         endpoint_pool: Option<&PyEndpointPool>,
-        credentials: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let wrapper = client_wrapper.map(|w| w.inner);
         let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-        let core_client = match credentials {
-            Some(_) if api_key.is_some() => {
-                return Err(PyValueError::new_err(
-                    "pass either api_key or credentials, not both",
-                ));
-            }
-            Some(credentials) => {
-                let access_token = credentials.bind(py).getattr("access_token");
-                let access_token = match access_token {
-                    Ok(method) if method.is_callable() => method,
-                    _ => {
-                        return Err(PyTypeError::new_err(
-                            "credentials must have an access_token(options) method, \
-                             like baseten.client.WorkloadIdentityCredentials",
-                        ));
-                    }
+        let (api_key, token_provider) = match api_key {
+            None => (None, None),
+            Some(key) if key.is_instance_of::<PyString>() => (Some(key.extract()?), None),
+            Some(key) if key.is_callable() => {
+                // Bypass the core's environment fallback. Each batch supplies the token.
+                let provider = TokenProvider {
+                    callback: key.clone().unbind(),
+                    cached: Default::default(),
                 };
-                if py
-                    .import("inspect")?
-                    .call_method1("iscoroutinefunction", (access_token,))?
-                    .is_truthy()?
-                {
-                    return Err(PyTypeError::new_err(ASYNC_CREDENTIALS_MESSAGE));
-                }
-                PerformanceClientCore::new_with_token_provider(
-                    base_url,
-                    Arc::new(PyCredentials {
-                        credentials: Arc::new(credentials),
-                    }),
-                    http_version,
-                    wrapper,
-                    proxy,
-                    endpoint_pool,
-                )
+                (Some(String::new()), Some(provider))
             }
-            None => PerformanceClientCore::new(
-                base_url,
-                api_key,
-                http_version,
-                wrapper,
-                proxy,
-                endpoint_pool,
-            ),
-        }
+            Some(_) => return Err(PyTypeError::new_err("api_key must be a string or callable")),
+        };
+        let core_client = PerformanceClientCore::new(
+            base_url,
+            api_key,
+            http_version,
+            wrapper,
+            proxy,
+            endpoint_pool,
+        )
         .map_err(Self::convert_core_error_to_py_err)?;
 
         Ok(PerformanceClient {
             core_client,
+            token_provider,
             runtime: Arc::clone(&GLOBAL_RUNTIME),
         })
     }
 
     #[getter]
     fn api_key(&self) -> PyResult<String> {
-        if let Credential::TokenProvider(_) = self.core_client.credential() {
+        if self.token_provider.is_some() {
             return Err(PyValueError::new_err(
-                "this client authenticates with credentials and has no static api_key",
+                "this client uses a callable and has no static api_key",
             ));
         }
         Ok(self.core_client.api_key.clone())
@@ -1117,7 +1111,7 @@ impl PerformanceClient {
     fn embed(
         &self,
         py: Python,
-        input: Vec<String>,
+        input: Vec<PythonText>,
         model: String,
         encoding_format: Option<String>,
         dimensions: Option<u32>,
@@ -1164,12 +1158,12 @@ impl PerformanceClient {
         let rt: Arc<Runtime> = Arc::clone(&self.runtime);
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
-        let result_from_async_task = py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(run_with_ctrl_c(async move {
                 core_client
-                    .process_embeddings_requests(
+                    .process_embeddings_with_text(
                         input,
                         model,
                         encoding_format,
@@ -1178,29 +1172,17 @@ impl PerformanceClient {
                         &rust_preference,
                     )
                     .await
+                    .map(|(response, ..)| OpenAIEmbeddingsResponse::from(response))
+                    .map_err(Self::convert_core_error_to_py_err)
             }))
-            .map_err(Self::convert_core_error_to_py_err)
-        })?;
-
-        let (core_response, batch_durations, headers, total_time_val) = result_from_async_task;
-        let individual_times_val: Vec<f64> = batch_durations
-            .into_iter()
-            .map(|d| d.as_secs_f64())
-            .collect();
-
-        let mut api_response = OpenAIEmbeddingsResponse::from(core_response);
-        api_response.total_time = total_time_val.as_secs_f64();
-        api_response.individual_request_times = individual_times_val;
-        api_response.response_headers = headers;
-
-        Ok(api_response)
+        })
     }
 
     #[pyo3(name = "async_embed", signature = (input, model, encoding_format = None, dimensions = None, user = None, preference = None))]
     fn async_embed<'py>(
         &self,
         py: Python<'py>,
-        input: Vec<String>,
+        input: Vec<PythonText>,
         model: String,
         encoding_format: Option<String>,
         dimensions: Option<u32>,
@@ -1246,11 +1228,11 @@ impl PerformanceClient {
         let core_client = self.core_client.clone();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
-            let (core_response, batch_durations, headers, core_total_time) = core_client
-                .process_embeddings_requests(
+            core_client
+                .process_embeddings_with_text(
                     input,
                     model,
                     encoding_format,
@@ -1259,19 +1241,8 @@ impl PerformanceClient {
                     &rust_preference,
                 )
                 .await
-                .map_err(Self::convert_core_error_to_py_err)?;
-
-            let individual_times_val: Vec<f64> = batch_durations
-                .into_iter()
-                .map(|d| d.as_secs_f64())
-                .collect();
-
-            let mut api_response = OpenAIEmbeddingsResponse::from(core_response);
-            api_response.total_time = core_total_time.as_secs_f64();
-            api_response.individual_request_times = individual_times_val;
-            api_response.response_headers = headers;
-
-            Ok(api_response)
+                .map(|(response, ..)| OpenAIEmbeddingsResponse::from(response))
+                .map_err(Self::convert_core_error_to_py_err)
         };
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)
@@ -1281,8 +1252,8 @@ impl PerformanceClient {
     fn rerank(
         &self,
         py: Python,
-        query: String,
-        texts: Vec<String>,
+        query: PythonText,
+        texts: Vec<PythonText>,
         raw_scores: bool,
         model: Option<String>,
         return_text: bool,
@@ -1299,12 +1270,12 @@ impl PerformanceClient {
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
-        let result_from_async_task = py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(run_with_ctrl_c(async move {
                 core_client
-                    .process_rerank_requests(
+                    .process_rerank_with_text(
                         query,
                         texts,
                         raw_scores,
@@ -1315,30 +1286,18 @@ impl PerformanceClient {
                         &rust_preference,
                     )
                     .await
+                    .map(|(response, ..)| RerankResponse::from(response))
+                    .map_err(Self::convert_core_error_to_py_err)
             }))
-            .map_err(Self::convert_core_error_to_py_err)
-        })?;
-
-        let (core_response, batch_durations, headers, total_time_val) = result_from_async_task;
-        let individual_times_val: Vec<f64> = batch_durations
-            .into_iter()
-            .map(|d| d.as_secs_f64())
-            .collect();
-
-        let mut api_response = RerankResponse::from(core_response);
-        api_response.total_time = total_time_val.as_secs_f64();
-        api_response.individual_request_times = individual_times_val;
-        api_response.response_headers = headers;
-
-        Ok(api_response)
+        })
     }
 
     #[pyo3(name = "async_rerank", signature = (query, texts, raw_scores = false, model = None, return_text = false, truncate = false, truncation_direction = "Right", preference = None))]
     fn async_rerank<'py>(
         &self,
         py: Python<'py>,
-        query: String,
-        texts: Vec<String>,
+        query: PythonText,
+        texts: Vec<PythonText>,
         raw_scores: bool,
         model: Option<String>,
         return_text: bool,
@@ -1354,11 +1313,11 @@ impl PerformanceClient {
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
-            let (core_response, batch_durations, headers, core_total_time) = core_client
-                .process_rerank_requests(
+            core_client
+                .process_rerank_with_text(
                     query,
                     texts,
                     raw_scores,
@@ -1369,19 +1328,8 @@ impl PerformanceClient {
                     &rust_preference,
                 )
                 .await
-                .map_err(Self::convert_core_error_to_py_err)?;
-
-            let individual_times_val: Vec<f64> = batch_durations
-                .into_iter()
-                .map(|d| d.as_secs_f64())
-                .collect();
-
-            let mut api_response = RerankResponse::from(core_response);
-            api_response.total_time = core_total_time.as_secs_f64();
-            api_response.individual_request_times = individual_times_val;
-            api_response.response_headers = headers;
-
-            Ok(api_response)
+                .map(|(response, ..)| RerankResponse::from(response))
+                .map_err(Self::convert_core_error_to_py_err)
         };
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)
@@ -1391,7 +1339,7 @@ impl PerformanceClient {
     fn classify(
         &self,
         py: Python,
-        inputs: Vec<String>,
+        inputs: Vec<PythonText>,
         model: Option<String>,
         raw_scores: bool,
         truncate: bool,
@@ -1407,12 +1355,12 @@ impl PerformanceClient {
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
-        let result_from_async_task = py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(run_with_ctrl_c(async move {
                 core_client
-                    .process_classify_requests(
+                    .process_classify_with_text(
                         inputs,
                         model,
                         raw_scores,
@@ -1421,29 +1369,17 @@ impl PerformanceClient {
                         &rust_preference,
                     )
                     .await
+                    .map(|(response, ..)| ClassificationResponse::from(response))
+                    .map_err(Self::convert_core_error_to_py_err)
             }))
-            .map_err(Self::convert_core_error_to_py_err)
-        })?;
-
-        let (core_response, batch_durations, headers, core_total_time) = result_from_async_task;
-        let individual_times_val: Vec<f64> = batch_durations
-            .into_iter()
-            .map(|d| d.as_secs_f64())
-            .collect();
-
-        let mut api_response = ClassificationResponse::from(core_response);
-        api_response.total_time = core_total_time.as_secs_f64();
-        api_response.individual_request_times = individual_times_val;
-        api_response.response_headers = headers;
-
-        Ok(api_response)
+        })
     }
 
     #[pyo3(name = "async_classify", signature = (inputs, model = None, raw_scores = false, truncate = false, truncation_direction = "Right", preference = None))]
     fn async_classify<'py>(
         &self,
         py: Python<'py>,
-        inputs: Vec<String>,
+        inputs: Vec<PythonText>,
         model: Option<String>,
         raw_scores: bool,
         truncate: bool,
@@ -1458,11 +1394,11 @@ impl PerformanceClient {
         let truncation_direction_owned = truncation_direction.to_string();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         let future = async move {
-            let (core_response, batch_durations, headers, core_total_time) = core_client
-                .process_classify_requests(
+            core_client
+                .process_classify_with_text(
                     inputs,
                     model,
                     raw_scores,
@@ -1471,19 +1407,8 @@ impl PerformanceClient {
                     &rust_preference,
                 )
                 .await
-                .map_err(Self::convert_core_error_to_py_err)?;
-
-            let individual_times_val: Vec<f64> = batch_durations
-                .into_iter()
-                .map(|d| d.as_secs_f64())
-                .collect();
-
-            let mut api_response = ClassificationResponse::from(core_response);
-            api_response.total_time = core_total_time.as_secs_f64();
-            api_response.individual_request_times = individual_times_val;
-            api_response.response_headers = headers;
-
-            Ok(api_response)
+                .map(|(response, ..)| ClassificationResponse::from(response))
+                .map_err(Self::convert_core_error_to_py_err)
         };
 
         pyo3_async_runtimes::tokio::future_into_py(py, future)
@@ -1494,7 +1419,7 @@ impl PerformanceClient {
     fn batch_system_one(
         &self,
         py: Python,
-        requests: Vec<PyObject>,
+        requests: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
     ) -> PyResult<BatchPostResponse> {
         self.batch_post(
@@ -1512,7 +1437,7 @@ impl PerformanceClient {
     fn async_batch_system_one<'py>(
         &self,
         py: Python<'py>,
-        requests: Vec<PyObject>,
+        requests: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.async_batch_post(
@@ -1530,7 +1455,7 @@ impl PerformanceClient {
         &self,
         py: Python,
         url_path: String,
-        payloads: Vec<PyObject>,
+        payloads: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
         method: Option<String>,
         raw_bytes: bool,
@@ -1545,28 +1470,31 @@ impl PerformanceClient {
         let rt = Arc::clone(&self.runtime);
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         // Parse method parameter using core function
         let http_method =
             baseten_performance_client_core::http::HttpMethod::from_optional_str(method.as_deref())
                 .map_err(PyValueError::new_err)?;
 
-        py.allow_threads(move || {
-            validate_raw_batch_payloads(&payloads_json).map_err(PyValueError::new_err)?;
-            let (responses, total_time) = rt
-                .block_on(run_with_ctrl_c(async move {
-                    core_client
-                        .process_batch_post_requests_with(
-                            url_path,
-                            payloads_json,
-                            &rust_preference,
-                            http_method,
-                            raw_bytes,
-                        )
-                        .await
-                }))
-                .map_err(Self::convert_core_error_to_py_err)?;
+        py.detach(move || {
+            validate_raw_batch_payloads(
+                &payloads_json,
+                rust_preference.request_body_format.unwrap_or_default(),
+            )
+            .map_err(PyValueError::new_err)?;
+            let (responses, total_time) = rt.block_on(run_with_ctrl_c(async move {
+                core_client
+                    .process_batch_post_requests_with(
+                        url_path,
+                        payloads_json,
+                        &rust_preference,
+                        http_method,
+                        raw_bytes,
+                    )
+                    .await
+                    .map_err(Self::convert_core_error_to_py_err)
+            }))?;
             convert_batch_responses(responses, total_time)
         })
     }
@@ -1576,7 +1504,7 @@ impl PerformanceClient {
         &self,
         py: Python<'py>,
         url_path: String,
-        payloads: Vec<PyObject>,
+        payloads: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
         method: Option<String>,
         raw_bytes: bool,
@@ -1590,7 +1518,7 @@ impl PerformanceClient {
         let core_client = self.core_client.clone();
 
         // Use provided preference or create default
-        let rust_preference = rust_preference_from_py(preference);
+        let rust_preference = self.preference_for_call(py, preference)?;
 
         // Parse method parameter using core function
         let http_method =
@@ -1598,7 +1526,11 @@ impl PerformanceClient {
                 .map_err(PyValueError::new_err)?;
 
         let future = async move {
-            validate_raw_batch_payloads(&payloads_json).map_err(PyValueError::new_err)?;
+            validate_raw_batch_payloads(
+                &payloads_json,
+                rust_preference.request_body_format.unwrap_or_default(),
+            )
+            .map_err(PyValueError::new_err)?;
             let (responses, total_time) = core_client
                 .process_batch_post_requests_with(
                     url_path,
@@ -1622,7 +1554,7 @@ impl PerformanceClient {
         &self,
         py: Python<'_>,
         url_path: String,
-        payloads: Vec<PyObject>,
+        payloads: Vec<Py<PyAny>>,
         preference: Option<&RequestProcessingPreference>,
         method: Option<String>,
         raw_bytes: bool,
@@ -1633,12 +1565,16 @@ impl PerformanceClient {
 
         let payloads = collect_batch_payloads(py, payloads)?;
         let client = self.core_client.clone();
-        let preference = rust_preference_from_py(preference);
+        let preference = self.preference_for_call(py, preference)?;
         let method =
             baseten_performance_client_core::HttpMethod::from_optional_str(method.as_deref())
                 .map_err(PyValueError::new_err)?;
         let batch = stream::once(async move {
-            validate_raw_batch_payloads(&payloads).map_err(ClientError::InvalidParameter)?;
+            validate_raw_batch_payloads(
+                &payloads,
+                preference.request_body_format.unwrap_or_default(),
+            )
+            .map_err(ClientError::InvalidParameter)?;
             client.process_batch_post_as_completed(
                 url_path,
                 payloads,
@@ -1658,7 +1594,7 @@ impl PerformanceClient {
     }
 }
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn baseten_performance_client(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PerformanceClient>()?;
     m.add_class::<HttpClientWrapper>()?;

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.4,<2"]
+requires = ["maturin>=1.9.4,<2"]
 build-backend = "maturin"
 
 [project]
@@ -8,13 +8,13 @@ authors = [  {name = "Michael Feil", email = "no-reply@baseten.co"},]
 description = "A ultra-high performance package for sending requests to Baseten Embedding Inference'"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: Implementation :: PyPy",
 ]
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
   "requests"
 ]
