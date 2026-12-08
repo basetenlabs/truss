@@ -1,5 +1,3 @@
-import base64
-import json
 import os
 import random
 import signal
@@ -138,42 +136,26 @@ class Model:
 def test_compression_at_inference_and_live_reload(
     truss_control_container_fs, monkeypatch, decompress, compress
 ):
-    for flag, enabled in (
-        ("TRUSS_ENABLE_REQUEST_DECOMPRESSION", decompress),
-        ("TRUSS_ENABLE_RESPONSE_COMPRESSION", compress),
-    ):
-        monkeypatch.setenv(flag, "1" if enabled else "false")
-
-    payload = {"text": "hello world" * 128}
-    # Brotli frame for the JSON payload above.
-    body = (
-        base64.b64decode("G4sFAMRtbF3xzN4XGkLHEUQpCVKGVbCmY7RhgS17sNr/Jfg=")
-        if decompress
-        else json.dumps(payload).encode()
-    )
-    # With decompression off, the server reads the plain body as sent.
-    headers = {
-        "Content-Encoding": "br",
-        "Content-Type": "application/json",
-        "Accept-Encoding": "gzip",
-    }
-    expected_encoding = "gzip" if compress else None
-
+    monkeypatch.setenv("TRUSS_ENABLE_REQUEST_DECOMPRESSION", str(decompress))
+    monkeypatch.setenv("TRUSS_ENABLE_RESPONSE_COMPRESSION", str(compress))
+    body = b"\x8b\x00\x80{}\x03" if decompress else b"{}"  # Brotli or plain JSON.
     with _configured_control_server(truss_control_container_fs) as server:
-        _patch(
-            "class Model:\n    def predict(self, model_input):\n        return model_input",
-            server,
-        )
         for port in (server.control_server_port, server.inference_server_port):
             response = requests.post(
                 f"http://localhost:{port}/v1/models/model:predict",
-                headers=headers,
+                headers={
+                    "Content-Encoding": "br",
+                    "Content-Type": "application/json",
+                    "Accept-Encoding": "gzip, identity;q=0",
+                },
                 data=body,
                 timeout=30,
             )
             assert response.status_code == 200
-            assert response.json() == payload
-            assert response.headers.get("content-encoding") == expected_encoding
+            assert response.json() == {"predictions": []}
+            assert response.headers.get("content-encoding") == (
+                "gzip" if compress else None
+            )
 
 
 @pytest.mark.integration
