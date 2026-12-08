@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import importlib
 import json
 import logging
@@ -110,6 +111,44 @@ def _make_connected_request(request_id=None):
     )
     mock_request.is_disconnected = AsyncMock(return_value=False)
     return mock_request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "decode, encode, live_reload",
+    [
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (True, True, True),
+    ],
+    ids=["off", "request", "response", "both", "live-reload"],
+)
+async def test_http_compression(app_path, monkeypatch, decode, encode, live_reload):
+    monkeypatch.setenv("TRUSS_ENABLE_REQUEST_DECOMPRESSION", str(decode))
+    monkeypatch.setenv("TRUSS_ENABLE_RESPONSE_COMPRESSION", str(encode))
+    module = importlib.import_module("truss_server")
+    monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    config["live_reload"] = live_reload
+    app = module.TrussServer(8080, config).create_application()
+
+    @app.post("/echo")
+    async def echo(request: Request):
+        return Response(await request.body())
+
+    body = gzip.compress(b"hello")
+    headers = {"Content-Encoding": "gzip", "Accept-Encoding": "gzip, identity;q=0"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/echo", content=body, headers=headers)
+    assert response.status_code == 200
+    assert response.content == (b"hello" if decode and not live_reload else body)
+    assert response.headers.get("Content-Encoding") == (
+        "gzip" if encode and not live_reload else None
+    )
 
 
 @pytest.mark.asyncio
