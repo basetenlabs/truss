@@ -7,8 +7,6 @@ on:
       - master
     paths:
       - "truss-transfer/**"
-    tags:
-      - "*"
   pull_request:
     paths:
       - "truss-transfer/**"
@@ -30,7 +28,8 @@ jobs:
   publish-pypi:
     name: Publish truss-transfer to PyPI
     needs: build-package
-    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi) }}
+    # Publish only when run by hand; the pypi environment allows main and release.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_pypi }}
     runs-on: ubuntu-latest
     environment:
       name: pypi

@@ -71,35 +71,66 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
-  publish-rc-to-pypi:
+  # Three jobs so no job holds two of: repository and dependency code, the
+  # basetenbot token, and a PyPI OIDC token.
+  build-rc:
     needs: [detect-version-changed]
-    # NB(nikhil): These complex conditions need to stay on one line, GHA has a parsing bug.
     if: ${{ !failure() && !cancelled() && ((needs.detect-version-changed.outputs.release_version == 'true' && needs.detect-version-changed.outputs.is_prerelease_version == 'true') || github.event.inputs.force_pypi == 'true') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
-      # this permission is mandatory for Trusted Publishing
-      id-token: write
+    env:
+      VERSION: ${{ needs.detect-version-changed.outputs.new_version }}
+    steps:
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-python/
+
+      - name: Build
+        run: uv build
+
+      - name: Check the built files
+        run: |
+          set -euo pipefail
+          ls -l dist
+          # Exactly the sdist and the wheel for this version (the artifact
+          # upload skips hidden files such as the .gitignore uv writes).
+          test "$(find dist -type f ! -name '.*' | wc -l)" -eq 2
+          test -f "dist/truss-$VERSION.tar.gz"
+          test -f "dist/truss-$VERSION-py3-none-any.whl"
+
+      - uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        with:
+          name: truss-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  tag-rc:
+    needs: [detect-version-changed, build-rc]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    env:
+      NEW_VERSION: v${{ needs.detect-version-changed.outputs.new_version }}
     steps:
       - name: "Git tag release"
         uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
         with:
-          token: ${{secrets.BASETENBOT_GITHUB_TOKEN}}
+          token: ${{ secrets.BASETENBOT_GITHUB_TOKEN }}
       - run: |
-          NEW_VERSION=v${{ needs.detect-version-changed.outputs.new_version }}
           git config --global user.name "Github action"
           git config --global user.email "github.action@baseten.co"
 
-          git tag -a $NEW_VERSION -m "Release $NEW_VERSION"
-          git push origin $NEW_VERSION
+          git tag -a "$NEW_VERSION" -m "Release $NEW_VERSION"
+          git push origin "$NEW_VERSION"
 
-      - uses: ./.github/actions/setup-python/
-
-      - name: Install packages
-        run: uv sync --no-dev # NB(nikhil): Skip installing any dependency-groups
-
-      - name: Build
-        run: uv build
+      - uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        with:
+          name: truss-dist
+          path: dist
 
       - name: Create Release
         uses: chainguard-actions/ncipollo-release-action@28076a84406b6ec1cbcd5d2f918bec300ea1f891 # v1.21.0
@@ -111,10 +142,26 @@ jobs:
           generateReleaseNotes: true
           makeLatest: true
           skipIfReleaseExists: true
-          tag: "v${{ needs.detect-version-changed.outputs.new_version }}"
+          tag: ${{ env.NEW_VERSION }}
 
+  publish-rc:
+    needs: [tag-rc]
+    runs-on: ubuntu-22.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/truss/
+    permissions:
+      id-token: write # PyPI trusted publishing and attestations
+    steps:
+      - uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        with:
+          name: truss-dist
+          path: dist
+
+      # PyPI answers 200 to a re-upload of identical files, so if this job
+      # fails, re-run this failed job. Re-running all jobs rebuilds the
+      # files, and PyPI rejects different files under the same version.
       - name: Publish package to PyPI (Trusted Publishing)
-        if: ${{ github.event_name != 'pull_request' }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           verbose: true
