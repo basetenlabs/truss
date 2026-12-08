@@ -1034,6 +1034,10 @@ class Runtime(custom_types.ConfigModel):
         default=False,
         description="If true, sets the Truss server log level to DEBUG instead of INFO.",
     )
+    enable_zstd_request_decompression: bool = pydantic.Field(
+        default=False,
+        description="Allow the Truss inference server to decode HTTP request bodies sent with Content-Encoding: zstd.",
+    )
     transport: Transport = pydantic.Field(
         default_factory=HTTPOptions,
         description="The transport protocol for your model. Supports http (default), websocket, and grpc.",

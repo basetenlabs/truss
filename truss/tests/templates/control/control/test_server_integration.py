@@ -131,8 +131,14 @@ class Model:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("truss_control_container_fs", "enabled"),
+    [({}, False), ({"enable_zstd_request_decompression": True}, True)],
+    indirect=["truss_control_container_fs"],
+    ids=["default", "opt-in"],
+)
 def test_zstd_requests_at_inference_and_live_reload(
-    control_server: ControlServerDetails,
+    control_server: ControlServerDetails, enabled: bool
 ):
     _patch(
         """
@@ -152,7 +158,10 @@ class Model:
             ("application/json", json.dumps(payload).encode(), json.loads),
             ("application/octet-stream", msgpack.packb(payload), msgpack.unpackb),
         ):
-            encoder = pyzstd.ZstdCompressor()
+            # With the default settings the request body reaches the model parser as sent.
+            if enabled:
+                encoder = pyzstd.ZstdCompressor()
+                body = encoder.compress(body) + encoder.flush()
             response = requests.post(
                 f"http://localhost:{port}/v1/models/model:predict",
                 headers={
@@ -160,7 +169,7 @@ class Model:
                     "Content-Type": media_type,
                     "Accept-Encoding": "zstd",
                 },
-                data=encoder.compress(body) + encoder.flush(),
+                data=body,
                 timeout=30,
             )
             assert response.status_code == 200
