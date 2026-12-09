@@ -1821,15 +1821,17 @@ class TrussConfig(custom_types.ConfigModel):
         default_factory=dict,
         description="Declare names of secrets your model needs at runtime, such as API keys or access tokens. Store actual values in your organization settings.",
     )
-    runtime_secrets: Optional[Union[list[str], dict[str, None]]] = pydantic.Field(
-        default=None,
-        description=(
-            "Names of the team secrets your running model can read. When present, the model's pods get only "
-            "these secrets. Build-time secrets come from their own fields (model_cache and trt_llm "
-            "runtime_secret_name, build.secret_to_path_mapping, registry credentials); don't list them here. "
-            "A list of names or a mapping of names to null. Mutually exclusive with 'secrets'. "
-            "Requires server-side support for your organization."
-        ),
+    runtime_secrets: Optional[Union[list[str], MutableMapping[str, Optional[str]]]] = (
+        pydantic.Field(
+            default=None,
+            description=(
+                "Names of the team secrets your running model can read. When present, the model's pods get only "
+                "these secrets. Build-time secrets come from their own fields (model_cache and trt_llm "
+                "runtime_secret_name, build.secret_to_path_mapping, registry credentials); don't list them here. "
+                "Accepts the same forms as 'secrets' and is mutually exclusive with it. "
+                "Requires server-side support for your organization."
+            ),
+        )
     )
 
     resources: Resources = pydantic.Field(
@@ -1927,11 +1929,12 @@ class TrussConfig(custom_types.ConfigModel):
 
     def secret_defaults(self) -> dict[str, Optional[str]]:
         """Secret names mapped to their config default values, None for list form."""
-        if self.runtime_secrets is not None:
-            return {name: None for name in self.runtime_secrets}
-        if isinstance(self.secrets, list):
-            return {name: None for name in self.secrets}
-        return dict(self.secrets)
+        secrets = (
+            self.runtime_secrets if self.runtime_secrets is not None else self.secrets
+        )
+        if isinstance(secrets, list):
+            return {name: None for name in secrets}
+        return dict(secrets)
 
     def to_dict(self, verbose: bool = True) -> dict:
         # Refresh managed deployment settings after model_copy or nested BEI edits.
@@ -2094,19 +2097,6 @@ class TrussConfig(custom_types.ConfigModel):
                 FutureWarning,
                 stacklevel=2,
             )
-        return v
-
-    @pydantic.field_validator("runtime_secrets", mode="before")
-    def _validate_runtime_secrets_have_no_values(cls, v: Any) -> Any:
-        if isinstance(v, Mapping):
-            names_with_values = sorted(
-                str(name) for name, value in v.items() if value is not None
-            )
-            if names_with_values:
-                raise ValueError(
-                    f"runtime_secrets {', '.join(names_with_values)} have values. Map secret "
-                    "names to null and set the values in your Baseten workspace secrets."
-                )
         return v
 
     @pydantic.model_validator(mode="after")
