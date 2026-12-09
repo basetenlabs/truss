@@ -36,9 +36,10 @@ If no API key is provided in either location, the request will be rejected with 
 
 ### Optional Headers
 
-- `X-Target-Host: <url>` - Override target URL for this specific request
 - `X-Baseten-Request-Preferences: {...}` - JSON configuration for request processing
 - `X-Baseten-Customer-Request-Id: <request_id>` - Customer request ID for tracking
+
+Target routing is configured at startup with `--target-url` and cannot be overridden by request headers.
 
 ## Request Processing Preferences
 
@@ -46,7 +47,6 @@ The `X-Baseten-Request-Preferences` header accepts JSON with the following field
 
 ```json
 {
-  "target_host": "https://api.example.com",
   "max_concurrent_requests": 64,
   "batch_size": 32,
   "timeout_s": 30.0,
@@ -102,65 +102,14 @@ curl -X POST "http://localhost:8080/rerank" \
   }'
 ```
 
-### With Target URL Override
-
-```bash
-curl -X POST "http://localhost:8080/v1/embeddings" \
-  -H "Authorization: Bearer your-api-key" \
-  -H "X-Baseten-Model: text-embedding-ada-002" \
-  -H "X-Target-Host: https://custom.api.com" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "input": ["Hello world", "How are you?"],
-    "encoding_format": "float"
-  }'
-```
-
-### With Target Host in Preferences
-
-```bash
-curl -X POST "http://localhost:8080/v1/embeddings" \
-  -H "Authorization: Bearer your-api-key" \
-  -H "X-Baseten-Model: text-embedding-ada-002" \
-  -H "X-Baseten-Request-Preferences: {\"target_host\": \"https://api.from-preferences.com\"}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "input": ["Hello world", "How are you?"],
-    "encoding_format": "float"
-  }'
-```
-
-### With Multiple Preferences Including Target Host
-
-```bash
-curl -X POST "http://localhost:8080/v1/embeddings" \
-  -H "Authorization: Bearer your-api-key" \
-  -H "X-Baseten-Model: text-embedding-ada-002" \
-  -H "X-Baseten-Request-Preferences: {\"target_host\": \"https://api.example.com\", \"max_concurrent_requests\": 128, \"timeout_s\": 60.0}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "input": ["Hello world", "How are you?"],
-    "encoding_format": "float"
-  }'
-```
-
 ### Without Default Target URL
 
 ```bash
 # Start proxy without default target URL
 ./target/release/baseten-performance-proxy --port 8080
-
-# Each request must provide target URL
-curl -X POST "http://localhost:8080/v1/embeddings" \
-  -H "Authorization: Bearer your-api-key" \
-  -H "X-Baseten-Model: text-embedding-ada-002" \
-  -H "X-Target-Host: https://api.baseten.co" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "input": ["Hello world"],
-    "encoding_format": "float"
-  }'
 ```
+
+A target URL configured at startup is required for requests to reach an upstream.
 
 ## Building and Running
 
@@ -180,7 +129,7 @@ cargo build --release --bin baseten-performance-proxy
   --target-url https://api.baseten.co \
   --upstream-api-key /path/to/api-key.txt
 
-# Run without default target URL (must be provided per request)
+# Run without a default target URL (requests have no upstream until configured)
 ./target/release/baseten-performance-proxy \
   --port 8080 \
   --upstream-api-key your-upstream-api-key
@@ -221,8 +170,9 @@ echo "your-secret-api-key" > /path/to/api-key.txt
 # Build the Docker image
 docker build -t baseten/performance-proxy:0.0.3 --platform linux/amd64,linux/arm64 -f reverse_proxy/Dockerfile .
 
-# Run with default settings (no default target URL)
-docker run -p 8080:8080 baseten/performance-proxy
+# Run with an explicit target URL
+docker run -p 8080:8080 baseten/performance-proxy \
+  --target-url https://api.baseten.co
 
 # Run with upstream API key from file
 docker run -p 8080:8080 \
@@ -464,8 +414,8 @@ resources:
   cpu: "2"
 model_name: baseten-performance-proxy
 environment_variables:
-  # headers get stipped inside baseten. Therfore, you need to configure a UPSTREAM_URL and default auth header.
-  # if you deploy this container locally, you can get any headers, Bearer token + X-MODEL-TARGET=https://model-xxxxx.api.baseten.co/environments/production/sync
+  # Headers are stripped inside Baseten, so configure UPSTREAM_URL and a default auth header.
+  # Request headers cannot override the upstream target.
   UPSTREAM_URL: https://model-xxxxxx.api.baseten.co/environments/production/sync
   PERFORMANCE_CLIENT_LOG_LEVEL: info
   NO_PROXY: "localhost,.baseten.co"
