@@ -14,8 +14,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::ProxyConfig;
 use crate::headers::{
-    extract_api_key_from_header, extract_customer_request_id, extract_target_url_from_header,
-    parse_preferences_from_header,
+    extract_api_key_from_header, extract_customer_request_id, parse_preferences_from_header,
 };
 use crate::schema::TokenizedEmbeddingsRequest;
 use crate::tokenizer_manager::TokenizerManager;
@@ -123,21 +122,13 @@ impl UnifiedHandler {
             debug!("Customer request ID: {}", id);
         }
 
-        // Get target URL from header, falling back to default
-        let target_url = {
-            let per_request_target = extract_target_url_from_header(&headers);
-            self.config
-                .get_target_url(per_request_target)
-                .map_err(|e| {
-                    error!("Failed to get target URL: {}", e);
-                    (
-                        StatusCode::BAD_REQUEST,
-                        format!("Failed to get target URL: {}", e),
-                    )
-                })?
-        };
-
-        debug!("Using target URL: {}", target_url);
+        if self.config.default_target_url.is_none() {
+            error!("Failed to get target URL: No target URL configured");
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Failed to get target URL: No target URL configured".to_string(),
+            ));
+        }
 
         // Create cancellation token that auto-cancels when dropped (RAII)
         // This ensures proxying stops when the axum handler is revoked
@@ -507,10 +498,45 @@ impl UnifiedHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants;
     use axum::http::{HeaderMap, HeaderValue};
     use baseten_performance_client_core::RequestProcessingPreference;
     use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn test_target_header_cannot_replace_missing_upstream_config() {
+        let config = ProxyConfig {
+            upstream_api_key: Some("test-key".to_string()),
+            ..ProxyConfig::default()
+        };
+        let client = PerformanceClientCore::new(
+            "https://localhost".to_string(),
+            config.upstream_api_key.clone(),
+            config.http_version,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let handler = UnifiedHandler::new(Arc::new(config), Arc::new(client), None);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-target-host",
+            HeaderValue::from_static("http://127.0.0.1:1"),
+        );
+
+        let error = handler
+            .handle_request("/v1/embeddings", HttpMethod::POST, headers, json!({}))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            (
+                StatusCode::BAD_REQUEST,
+                "Failed to get target URL: No target URL configured".to_string(),
+            )
+        );
+    }
 
     // Test CLI struct for tests
     #[derive(Debug, Clone)]
@@ -656,84 +682,6 @@ mod tests {
     }
 
     #[test]
-    fn test_get_target_url_with_default() {
-        let config = ProxyConfig {
-            port: 8080,
-            default_target_url: Some("https://default.api.com".to_string()),
-            upstream_api_key: Some("test-key".to_string()),
-            http_version: 2,
-            default_preferences: RequestProcessingPreference::new(),
-            tokenizers: HashMap::new(),
-        };
-
-        // Test with no per-request target (should use default)
-        let result = config.get_target_url(None);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "https://default.api.com");
-
-        // Test with per-request target (should override default)
-        let result = config.get_target_url(Some("https://override.api.com".to_string()));
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "https://override.api.com");
-    }
-
-    #[test]
-    fn test_get_target_url_no_default() {
-        let config = ProxyConfig {
-            port: 8080,
-            default_target_url: None,
-            upstream_api_key: Some("test-key".to_string()),
-            http_version: 2,
-            default_preferences: RequestProcessingPreference::new(),
-            tokenizers: HashMap::new(),
-        };
-
-        // Test with no per-request target and no default (should fail)
-        let result = config.get_target_url(None);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), "No target URL configured");
-
-        // Test with per-request target (should work)
-        let result = config.get_target_url(Some("https://per-request.api.com".to_string()));
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "https://per-request.api.com");
-    }
-
-    #[test]
-    fn test_extract_target_url_from_header() {
-        use crate::headers::extract_target_url_from_header;
-        use axum::http::{HeaderMap, HeaderValue};
-
-        // Test with X-Target-Host header present
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-target-host",
-            HeaderValue::from_static("https://api.example.com"),
-        );
-
-        let result = extract_target_url_from_header(&headers);
-        assert!(result.is_some());
-        assert_eq!(result.unwrap(), "https://api.example.com");
-
-        // Test with X-Target-Host header missing
-        let headers = HeaderMap::new();
-
-        let result = extract_target_url_from_header(&headers);
-        assert!(result.is_none());
-
-        // Test with case-insensitive header
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "X-Target-Host",
-            HeaderValue::from_static("https://api.test.com"),
-        );
-
-        let result = extract_target_url_from_header(&headers);
-        assert!(result.is_some());
-        assert_eq!(result.unwrap(), "https://api.test.com");
-    }
-
-    #[test]
     fn test_parse_preferences_from_header_with_multiple_fields() {
         use crate::headers::parse_preferences_from_header;
         use axum::http::{HeaderMap, HeaderValue};
@@ -750,31 +698,6 @@ mod tests {
 
         assert_eq!(preferences.max_concurrent_requests, Some(128));
         assert_eq!(preferences.timeout_s, Some(60.0));
-    }
-
-    #[test]
-    fn test_extract_target_url_from_file() {
-        use crate::headers::extract_target_url_from_header;
-        use axum::http::{HeaderMap, HeaderValue};
-        use std::fs;
-
-        // Create a temporary file with target host
-        let temp_dir = std::env::temp_dir();
-        let target_host_file = temp_dir.join("test_target_host.txt");
-        fs::write(&target_host_file, "https://api.from-file.com\n").unwrap();
-
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            constants::TARGET_HOST_HEADER,
-            HeaderValue::from_str(&target_host_file.to_string_lossy()).unwrap(),
-        );
-
-        let result = extract_target_url_from_header(&headers);
-        assert!(result.is_some());
-        assert_eq!(result.unwrap(), "https://api.from-file.com");
-
-        // Clean up
-        fs::remove_file(&target_host_file).unwrap();
     }
 
     #[test]

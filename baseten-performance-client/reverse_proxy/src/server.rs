@@ -89,7 +89,9 @@ pub async fn create_server(config: Arc<ProxyConfig>) -> Result<(), Box<dyn std::
     info!("Baseten Reverse Proxy starting on port {}", config.port);
     match &config.default_target_url {
         Some(url) => info!("Default Target URL: {}", url),
-        None => info!("No default target URL configured (must be provided per request)"),
+        None => info!(
+            "No default target URL configured; requests have no upstream until one is configured"
+        ),
     }
     info!("Available endpoints:");
     info!("  POST /v1/embeddings - OpenAI-compatible embeddings");

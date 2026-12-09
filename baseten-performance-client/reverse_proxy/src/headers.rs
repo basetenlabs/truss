@@ -1,4 +1,3 @@
-use crate::constants;
 use axum::http::{HeaderMap, StatusCode};
 use baseten_performance_client_core::RequestProcessingPreference;
 /// Extract API key from Authorization header
@@ -46,28 +45,6 @@ pub fn parse_preferences_from_header(
 
     // Return defaults if header parsing fails
     default_preferences.clone()
-}
-
-/// Extract target URL from X-Target-Host header (optional)
-/// If the value starts with '/', read from file
-pub fn extract_target_url_from_header(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(constants::TARGET_HOST_HEADER)
-        .and_then(|h| h.to_str().ok())
-        .map(|s| {
-            if s.starts_with('/') {
-                // Read from file if starts with /
-                match std::fs::read_to_string(s) {
-                    Ok(content) => content.trim().to_string(),
-                    Err(e) => {
-                        tracing::warn!("Failed to read target host file '{}': {}", s, e);
-                        s.to_string() // Fall back to the string value if file read fails
-                    }
-                }
-            } else {
-                s.to_string()
-            }
-        })
 }
 
 /// Extract customer request ID from header

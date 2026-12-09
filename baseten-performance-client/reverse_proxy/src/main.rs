@@ -127,7 +127,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Starting Baseten Reverse Proxy");
     match &config.default_target_url {
         Some(url) => tracing::info!("Default Target URL: {}", url),
-        None => tracing::info!("No default target URL configured (must be provided per request)"),
+        None => tracing::info!(
+            "No default target URL configured; requests have no upstream until one is configured"
+        ),
     }
     tracing::info!("Port: {}", config.port);
     tracing::info!("HTTP Version: {}", config.http_version);
