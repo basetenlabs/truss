@@ -1000,6 +1000,44 @@ def test_from_yaml_secrets_as_dict():
     assert config.to_dict(verbose=False)["secrets"] == {"foo": None, "bar": "baz"}
 
 
+@pytest.mark.parametrize(
+    "runtime_secrets", [["foo", "bar"], {"foo": None, "bar": None}, []]
+)
+def test_from_yaml_runtime_secrets(tmp_path, runtime_secrets):
+    yaml_path = tmp_path / "config.yaml"
+    yaml_path.write_text(yaml.safe_dump({"runtime_secrets": runtime_secrets}))
+
+    config = TrussConfig.from_yaml(yaml_path)
+    config.validate_forbid_extra()
+    assert config.runtime_secrets == runtime_secrets
+    assert config.secret_defaults() == {name: None for name in runtime_secrets}
+    assert config.to_dict(verbose=False)["runtime_secrets"] == runtime_secrets
+    assert TrussConfig.from_dict(config.to_dict()).runtime_secrets == runtime_secrets
+    assert config.clone().to_dict(verbose=False) == config.to_dict(verbose=False)
+
+
+def test_runtime_secrets_omitted_by_default():
+    config = TrussConfig.from_dict({"secrets": ["foo"]})
+    assert config.runtime_secrets is None
+    assert "runtime_secrets" not in config.to_dict(verbose=False)
+    assert config.clone().secrets == ["foo"]
+
+
+def test_runtime_secrets_reject_values():
+    with pytest.raises(
+        pydantic.ValidationError, match="runtime_secrets bar have values"
+    ):
+        TrussConfig.from_dict({"runtime_secrets": {"foo": None, "bar": "baz"}})
+
+
+@pytest.mark.parametrize("secrets", [["foo"], {"foo": None}])
+def test_secrets_and_runtime_secrets_are_exclusive(secrets):
+    with pytest.raises(
+        pydantic.ValidationError, match="only one of `secrets` and `runtime_secrets`"
+    ):
+        TrussConfig.from_dict({"secrets": secrets, "runtime_secrets": ["foo"]})
+
+
 def test_from_yaml_python_version():
     invalid_py_version_data = {
         "description": "this is a test",
