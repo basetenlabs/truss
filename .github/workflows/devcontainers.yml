@@ -1,0 +1,42 @@
+name: Dev container builds
+
+on:
+  pull_request:
+    paths:
+      - ".devcontainer/**"
+      - ".github/workflows/devcontainers.yml"
+      - "bin/codespace_post_create.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  devcontainer:
+    name: Dev container (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: CPU
+            config: .devcontainer/devcontainer.json
+          - variant: GPU
+            config: .devcontainer/gpu/devcontainer.json
+    env:
+      DEVCONTAINER_CONFIG: ${{ matrix.config }}
+    steps:
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - name: Build GPU image
+        if: matrix.variant == 'GPU'
+        run: npx --yes @devcontainers/cli@0.92.0 build --workspace-folder . --config "$PWD/$DEVCONTAINER_CONFIG"
+      - name: Build and check CPU startup
+        if: matrix.variant == 'CPU'
+        run: |
+          npx --yes @devcontainers/cli@0.92.0 up --workspace-folder . --config "$PWD/$DEVCONTAINER_CONFIG"
+          npx --yes @devcontainers/cli@0.92.0 exec --workspace-folder . --config "$PWD/$DEVCONTAINER_CONFIG" bash -ec '
+            python --version
+            git lfs version
+            uv run --locked truss --help >/dev/null
+            docker info >/dev/null
+          '
