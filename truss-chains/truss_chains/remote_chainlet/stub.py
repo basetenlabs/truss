@@ -2,7 +2,6 @@ import abc
 import asyncio
 import contextlib
 import functools
-import gzip
 import importlib
 import json
 import logging
@@ -271,6 +270,14 @@ class StubBase(BasetenSession, abc.ABC):
             api_key: A baseten API key to authorize requests.
         """
         super().__init__(service_descriptor, api_key)
+        self._request_zstd = (
+            _zstd_module() if service_descriptor.options.compress_requests else None
+        )
+        if service_descriptor.options.compress_requests and self._request_zstd is None:
+            raise ImportError(
+                "compress_requests=True requires Zstandard. Install zstandard "
+                "or use a Python build with compression.zstd."
+            )
 
     @classmethod
     def from_url(
@@ -333,15 +340,11 @@ class StubBase(BasetenSession, abc.ABC):
             else:
                 body = json.dumps(inputs).encode()
 
-        if options.compress_requests and len(body) >= _MIN_COMPRESSION_BYTES:
-            zstd = _zstd_module()
-            if zstd is None:
-                encoding, compressed = "gzip", gzip.compress(body, compresslevel=1)
-            else:
-                encoding, compressed = "zstd", zstd.compress(body, level=3)
+        if self._request_zstd is not None and len(body) >= _MIN_COMPRESSION_BYTES:
+            compressed = self._request_zstd.compress(body, level=3)
             if len(compressed) < len(body):
                 body = compressed
-                headers["Content-Encoding"] = encoding
+                headers["Content-Encoding"] = "zstd"
         return {"headers": headers, "content" if for_httpx else "data": body}
 
     async def _make_async_request_params(self, inputs: InputT) -> Mapping[str, Any]:

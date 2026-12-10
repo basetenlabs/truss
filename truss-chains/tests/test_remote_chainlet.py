@@ -171,14 +171,12 @@ async def test_no_waiting_logging_async(stub_session, caplog):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("use_binary", [False, True])
 @pytest.mark.parametrize("mode", ["sync", "async", "stream"])
-@pytest.mark.parametrize("force_gzip", [False, True])
-async def test_request_compression_round_trip(
-    use_binary, mode, force_gzip, monkeypatch
-):
-    if force_gzip:
-        monkeypatch.setattr(stub_module, "_zstd_module", lambda: None)
+@pytest.mark.parametrize("compress_requests", [False, True])
+async def test_request_compression_round_trip(use_binary, mode, compress_requests):
     zstd = stub_module._zstd_module()
-    expected_encoding = "zstd" if zstd else "gzip"
+    if compress_requests and zstd is None:
+        pytest.skip("Zstandard encoder unavailable")
+    expected_encoding = "zstd" if compress_requests else None
     seen = []
 
     async def echo(request):
@@ -187,9 +185,15 @@ async def test_request_compression_round_trip(
         seen.append((encoding, request.content_type, len(body)))
         if encoding == "zstd":
             body = zstd.decompress(body)
-        elif encoding == "gzip":
-            body = gzip.decompress(body)
-        return web.Response(body=body)
+        accepted = request.headers["Accept-Encoding"].split(", ")
+        if "zstd" in accepted and zstd:
+            return web.Response(
+                body=zstd.compress(body), headers={"Content-Encoding": "zstd"}
+            )
+        assert "gzip" in accepted
+        return web.Response(
+            body=gzip.compress(body), headers={"Content-Encoding": "gzip"}
+        )
 
     app = web.Application(handler_args={"auto_decompress": False})
     app.router.add_post("/predict", echo)
@@ -197,7 +201,9 @@ async def test_request_compression_round_trip(
         stub = chains.StubBase.from_url(
             str(server.make_url("/predict")),
             "key",
-            chains.RPCOptions(use_binary=use_binary, compress_requests=True),
+            chains.RPCOptions(
+                use_binary=use_binary, compress_requests=compress_requests
+            ),
         )
 
         class Payload(pydantic.BaseModel):
@@ -232,6 +238,17 @@ async def test_request_compression_round_trip(
             stub._cached_sync_client[0].close()
 
 
+def test_request_compression_requires_zstd_only_on_opt_in(monkeypatch):
+    monkeypatch.setattr(stub_module, "_zstd_module", lambda: None)
+    chains.StubBase.from_url("http://example.org/predict", "key")
+    with pytest.raises(ImportError, match="requires Zstandard"):
+        chains.StubBase.from_url(
+            "http://example.org/predict",
+            "key",
+            chains.RPCOptions(compress_requests=True),
+        )
+
+
 def test_request_compression_skips_incompressible_and_defaults_off():
     for options, inputs in [
         (
@@ -240,6 +257,8 @@ def test_request_compression_skips_incompressible_and_defaults_off():
         ),
         (chains.RPCOptions(), {"text": "a" * 8192}),
     ]:
+        if options.compress_requests and stub_module._zstd_module() is None:
+            continue
         stub = chains.StubBase.from_url("http://example.org/predict", "key", options)
         params = stub._make_request_params(inputs, for_httpx=True)
         assert "Content-Encoding" not in params["headers"]
