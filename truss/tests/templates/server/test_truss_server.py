@@ -194,10 +194,15 @@ async def test_hot_reload_route_only_with_live_reload(
     config["live_reload"] = live_reload
     app = module.TrussServer(8080, config).create_application()
 
-    assert any(getattr(r, "path", None) == "/hot-reload" for r in app.routes) == (
-        live_reload
-    )
-    if not live_reload:
+    routes = {getattr(r, "path", None): r for r in app.routes}
+    assert ("/hot-reload" in routes) == live_reload
+    if live_reload:
+        # Same response class as the other built-in routes; the app default needs orjson.
+        assert (
+            routes["/hot-reload"].response_class
+            == routes["/invocations"].response_class
+        )
+    else:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:

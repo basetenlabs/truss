@@ -562,8 +562,10 @@ class TrussServer:
 
         # Only the live reload control server calls this.
         if self._config.get("live_reload", False):
-            app.add_api_route(
-                r"/hot-reload", self._endpoints.hot_reload, methods=["POST"]
+            app.router.routes.append(
+                FastAPIRoute(
+                    r"/hot-reload", self._endpoints.hot_reload, methods=["POST"]
+                )
             )
 
         decompress_requests = os.getenv(
