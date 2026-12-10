@@ -109,8 +109,8 @@ def depends(
           remote chainlet. Excessive requests will be queued and a warning
           will be shown. Try to design your algorithm in a way that spreads requests
           evenly over time so that this the default value can be used.
-        compress_requests: Compress typed HTTP RPC request bodies of at least 1 KiB when
-          compression reduces their size. Requires a Zstandard encoder. Requires request decompression on the receiver.
+        compress_requests: Use Zstandard for requests of at least 1 KiB when it reduces
+          their size. Requires a local encoder and request decompression on the receiver.
 
     Returns:
         A "symbolic marker" to be used as a default argument in a chainlet's
