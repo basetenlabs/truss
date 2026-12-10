@@ -1,11 +1,14 @@
 import abc
 import asyncio
 import contextlib
+import functools
 import gzip
+import importlib
 import json
 import logging
 import threading
 import time
+from types import ModuleType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -41,6 +44,16 @@ _MIN_COMPRESSION_BYTES = 1024
 _RetryPolicyT = TypeVar("_RetryPolicyT", tenacity.AsyncRetrying, tenacity.Retrying)
 InputT = TypeVar("InputT", pydantic.BaseModel, Any)  # Any signifies "JSON".
 OutputModelT = TypeVar("OutputModelT", bound=pydantic.BaseModel)
+
+
+@functools.lru_cache(maxsize=1)
+def _zstd_module() -> Optional[ModuleType]:
+    for name in ("compression.zstd", "backports.zstd", "zstandard"):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            continue
+    return None
 
 
 async def _safe_close(session: "aiohttp.ClientSession", timeout_sec: float) -> None:
@@ -321,10 +334,14 @@ class StubBase(BasetenSession, abc.ABC):
                 body = json.dumps(inputs).encode()
 
         if options.compress_requests and len(body) >= _MIN_COMPRESSION_BYTES:
-            compressed = gzip.compress(body, compresslevel=1)
+            zstd = _zstd_module()
+            if zstd is None:
+                encoding, compressed = "gzip", gzip.compress(body, compresslevel=1)
+            else:
+                encoding, compressed = "zstd", zstd.compress(body, level=3)
             if len(compressed) < len(body):
                 body = compressed
-                headers["Content-Encoding"] = "gzip"
+                headers["Content-Encoding"] = encoding
         return {"headers": headers, "content" if for_httpx else "data": body}
 
     async def _make_async_request_params(self, inputs: InputT) -> Mapping[str, Any]:

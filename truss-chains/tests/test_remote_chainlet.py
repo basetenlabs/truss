@@ -12,6 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 import truss_chains as chains
+from truss_chains.remote_chainlet import stub as stub_module
 
 
 @pytest.fixture
@@ -170,14 +171,25 @@ async def test_no_waiting_logging_async(stub_session, caplog):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("use_binary", [False, True])
 @pytest.mark.parametrize("mode", ["sync", "async", "stream"])
-async def test_request_compression_round_trip(use_binary, mode):
+@pytest.mark.parametrize("force_gzip", [False, True])
+async def test_request_compression_round_trip(
+    use_binary, mode, force_gzip, monkeypatch
+):
+    if force_gzip:
+        monkeypatch.setattr(stub_module, "_zstd_module", lambda: None)
+    zstd = stub_module._zstd_module()
+    expected_encoding = "zstd" if zstd else "gzip"
     seen = []
 
     async def echo(request):
         body = await request.read()
         encoding = request.headers.get("Content-Encoding")
         seen.append((encoding, request.content_type, len(body)))
-        return web.Response(body=gzip.decompress(body) if encoding else body)
+        if encoding == "zstd":
+            body = zstd.decompress(body)
+        elif encoding == "gzip":
+            body = gzip.decompress(body)
+        return web.Response(body=body)
 
     app = web.Application(handler_args={"auto_decompress": False})
     app.router.add_post("/predict", echo)
@@ -193,8 +205,8 @@ async def test_request_compression_round_trip(use_binary, mode):
 
         large = {"text": "héllo" * 1000}
         for inputs, expected, encoding in [
-            (large, large, "gzip"),
-            (Payload(**large), large, "gzip"),
+            (large, large, expected_encoding),
+            (Payload(**large), large, expected_encoding),
             ({"text": "hi"}, {"text": "hi"}, None),
         ]:
             if mode == "sync":

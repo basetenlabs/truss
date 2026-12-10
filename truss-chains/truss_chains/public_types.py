@@ -524,8 +524,8 @@ class RPCOptions(custom_types.SafeModel):
           remote chainlet. Excessive requests will be queued and a warning
           will be shown. Try to design your algorithm in a way that spreads requests
           evenly over time so that this the default value can be used.
-        compress_requests: Gzip typed HTTP RPC request bodies of at least 1 KiB when
-          compression reduces their size. Requires request decompression on the receiver.
+        compress_requests: Compress typed HTTP RPC request bodies of at least 1 KiB when
+          compression reduces their size. Uses Zstandard when available, otherwise gzip. Requires request decompression on the receiver.
     """
 
     retries: int = 1
