@@ -4930,20 +4930,20 @@ wheels = [
 
 [[package]]
 name = "starlette-native-compression"
-version = "0.1.6"
+version = "0.1.8"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0e/f2/10ce8b68289cca44f405205c9e885c5a7234e01bac47e0f7073f53590405/starlette_native_compression-0.1.6.tar.gz", hash = "sha256:fa69a6c5d9c1f7b19e849c12bde7690e62f6b69623e8ff002a9d6096ab510f1c", size = 26043, upload-time = "2026-12-08T18:04:32.86Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/7d/b96e1866b9206b2c9dc6303e626645f95895fed70372c8a7e37d996bae01/starlette_native_compression-0.1.8.tar.gz", hash = "sha256:2c55f27170f6f0b4d78235e6981cb610c0beb6ce11256c0f5c80f8b4c79e11ee", size = 35010, upload-time = "2026-12-10T19:17:04.457Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2a/cb/8c0f4355794a118adf8d4fce6fdab30891d0e1cf706522dd759611dd957a/starlette_native_compression-0.1.6-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:b5b55ddd018ef81e0a30af55ce96702fe52974f8e9607d4961db7ac1d25ae708", size = 1439352, upload-time = "2026-12-08T18:04:15.795Z" },
-    { url = "https://files.pythonhosted.org/packages/14/9b/b657f7a0830fe91457fe00743f09f5f357b61e1fce9bb494cc46719f1a60/starlette_native_compression-0.1.6-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:47e889b6bc493dc3811700206d56f329624bd44cae97b17888a4a0c0d2a2aba6", size = 1379671, upload-time = "2026-12-08T18:04:17.451Z" },
-    { url = "https://files.pythonhosted.org/packages/11/33/5834338bda3f8420240c00fc472d11a8c14935398bbffab187c5bd8e587d/starlette_native_compression-0.1.6-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d7b8cbce8bf17f36008dacdaa389e43ac9a7070b0b31ad67cfb7bea8d5f8308a", size = 1600299, upload-time = "2026-12-08T18:04:20.782Z" },
-    { url = "https://files.pythonhosted.org/packages/98/da/e7b91a55ccce3f5a02e53e9137f96e8555eb988647b7938522050ac4d3f5/starlette_native_compression-0.1.6-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:53de100c74ec3a6cb6c24e69e1342e1853c80f4e395b4a07bb8e74f09f3dfde2", size = 1577451, upload-time = "2026-12-08T18:04:22.706Z" },
-    { url = "https://files.pythonhosted.org/packages/82/d6/f23b0af9534744e60bcd859c5225cab992a9e24a474ac8282146563b13a8/starlette_native_compression-0.1.6-cp310-abi3-win_amd64.whl", hash = "sha256:f73eb0e52da151dbfeeaa1b89f8c6797ef6f8cea23e226516d739ac0e97ace74", size = 1214996, upload-time = "2026-12-08T18:04:24.341Z" },
-    { url = "https://files.pythonhosted.org/packages/10/17/e3e01b21bc91e684922a54477dbeefc1c41b42de1c68730304ae1e886a91/starlette_native_compression-0.1.6-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:4a966c2ba58a21c3e32808e10d481eeb17d12710e0d46f1a2252e6380953e7ed", size = 1442607, upload-time = "2026-12-08T18:04:25.693Z" },
-    { url = "https://files.pythonhosted.org/packages/61/0a/c3ab679690df438c06f3081bd7accfdd6dfccf3aaa3238e79a57d33fd799/starlette_native_compression-0.1.6-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:4ef145067c16859d788e6f8c213037c1584f771c8b3f43580ce551fea1734fc7", size = 1385007, upload-time = "2026-12-08T18:04:27.16Z" },
-    { url = "https://files.pythonhosted.org/packages/ad/b4/79fb90a230935beaba485309a96dedcdeac661b59cd9fc6a6951a6a54440/starlette_native_compression-0.1.6-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b673956926ed10974c6bf1805ef48e9175dfd8844b6ce3213705c5e906f48b9a", size = 1605232, upload-time = "2026-12-08T18:04:28.74Z" },
-    { url = "https://files.pythonhosted.org/packages/71/36/e884648aa9ee8b3440081716daee12a420b236d32b8245d1a329c129ffab/starlette_native_compression-0.1.6-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2f1407d7c036f5d4d94750c905201cd249e8af576ceb1475613cf1f4d1c3042b", size = 1583066, upload-time = "2026-12-08T18:04:30.223Z" },
-    { url = "https://files.pythonhosted.org/packages/de/3f/41af59855f623a9ac4e9e6c7e9d4bae636cb8c0999e6f600eac97643faa5/starlette_native_compression-0.1.6-cp39-abi3-win_amd64.whl", hash = "sha256:fe75f3442478564dc6208b581ca1a401b8594036aac1915edb1fa14bb1f3d32d", size = 1219834, upload-time = "2026-12-08T18:04:31.598Z" },
+    { url = "https://files.pythonhosted.org/packages/46/a9/f070b0a7f790a44dd4a44dc4d3e8310e57e4cd2c0d0e039e91b774d6a6a3/starlette_native_compression-0.1.8-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:852c2b90772ab232f40815ca1dba50f7ed376c74dc50a2931f60ee53b1dec04c", size = 1451395, upload-time = "2026-12-10T19:16:49.184Z" },
+    { url = "https://files.pythonhosted.org/packages/09/26/59dc517c02ccd0a21e63fa70ce5a245b62faaf72294700cc6afa76279afc/starlette_native_compression-0.1.8-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:634b009c97e18b9fb285737a0fd5fbe4fafcf0558b26ac7dee010004ce483e95", size = 1393718, upload-time = "2026-12-10T19:16:50.97Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/19/614459e0bb5eec684f4722999879751df98b2772269677ce2af0e35517f7/starlette_native_compression-0.1.8-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4f2341501708e1ca771a4aa2d34c1a9cfd59f85a2297a1d26d559f2e410de35d", size = 1611265, upload-time = "2026-12-10T19:16:52.437Z" },
+    { url = "https://files.pythonhosted.org/packages/a0/2e/d2367db90109860a469a0c9a9311f8bc9d0430b367a90a01f299f8d5d0cc/starlette_native_compression-0.1.8-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f9da6c1e33a7a7f5ec1e3766edeb6309c76f7c8c244980778324857c97965702", size = 1588909, upload-time = "2026-12-10T19:16:54.136Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/2d/713cc3427996dddefce3822578b036c340ef9256c85d2b9c23980149933d/starlette_native_compression-0.1.8-cp310-abi3-win_amd64.whl", hash = "sha256:24f316d0dca049c04243d5804ad1737390c3c08adf60e2818925813085ca2c30", size = 1225596, upload-time = "2026-12-10T19:16:55.671Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/67/0e6e65eb1cc953764a4e1189aa12a87ad2cfbf357d8a482d788ca2430d37/starlette_native_compression-0.1.8-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:0beafa3f67327707f4e0dbf0f957b3aeb0850779d96f7b8544586f73ab616636", size = 1452719, upload-time = "2026-12-10T19:16:57.26Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/55/5b8f1cb1e0dc508b5f922c564a7b2799a0c276a1bf1e3f2167e36a018334/starlette_native_compression-0.1.8-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:12c81c561344deb9786be1b58cc99ad99534a3ea4302b7de632bd44952427b1a", size = 1397287, upload-time = "2026-12-10T19:16:58.734Z" },
+    { url = "https://files.pythonhosted.org/packages/80/e0/713d9105ee4b25889371f323ac68d813ddf7b6b405843a560785286f73f4/starlette_native_compression-0.1.8-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:69d43ea2b51f528bfea61db8db732f276cf09f417d5bd6028fe84077dd4ba391", size = 1614765, upload-time = "2026-12-10T19:17:00.181Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/09/6d0e4803858e46c4fe29b64331e114e0b192c56bd0868c34ecda97de5326/starlette_native_compression-0.1.8-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e9f42dc1db0a9b00eac0d31acf47ec20f1704003b2285520dea2448e2abbc3ff", size = 1592525, upload-time = "2026-12-10T19:17:01.579Z" },
+    { url = "https://files.pythonhosted.org/packages/17/74/3b3e9498f7215e6801ce6268e3c940656d2cd2de374a6c064fdfd6a41ca4/starlette_native_compression-0.1.8-cp39-abi3-win_amd64.whl", hash = "sha256:c422f84988be52f2cbeae4d2746c7f6f94f3cbc05593e07a977874e5cacb2414", size = 1230713, upload-time = "2026-12-10T19:17:03.2Z" },
 ]
 
 [[package]]
@@ -5208,7 +5208,7 @@ dev-server = [
     { name = "opentelemetry-exporter-otlp", specifier = ">=1.25.0" },
     { name = "opentelemetry-sdk", specifier = ">=1.25.0" },
     { name = "prometheus-client", specifier = ">=0.21.1,<0.22" },
-    { name = "starlette-native-compression", specifier = "==0.1.6" },
+    { name = "starlette-native-compression", specifier = "==0.1.8" },
     { name = "uvicorn", specifier = ">=0.24.0" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.17.0" },
     { name = "websockets", specifier = ">=14.0" },
