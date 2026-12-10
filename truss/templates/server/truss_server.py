@@ -47,6 +47,12 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 from starlette_native_compression import CompressionMiddleware
 
+load_json: Callable[[bytes], Any]
+try:
+    from pydantic_core import from_json as load_json
+except ImportError:
+    load_json = json.loads
+
 PYDANTIC_MAJOR_VERSION = int(pydantic.VERSION.split(".")[0])
 
 # [IMPORTANT] A lot of things depend on this currently, change with extreme care.
@@ -60,20 +66,6 @@ WS_MAX_MSG_SZ_BYTES = 100 * (1 << 20)
 
 if TYPE_CHECKING:
     from model_wrapper import InputType, OutputType
-
-
-try:
-    from pydantic_core import from_json
-except ImportError:  # Pydantic v1 serving images can omit Core.
-    _load_json_input: Callable[[bytes], Any] = json.loads
-else:
-
-    def _load_json_input(body: bytes) -> Any:
-        try:
-            return from_json(body)
-        except ValueError:
-            # Preserve legacy encodings and the existing JSONDecodeError details.
-            return json.loads(body)
 
 
 async def parse_body(request: Request) -> bytes:
@@ -218,8 +210,8 @@ class BasetenEndpoints:
             else:
                 try:
                     with tracing.section_as_event(span, "json-deserialize"):
-                        inputs = _load_json_input(body_raw)
-                except json.JSONDecodeError as e:
+                        inputs = load_json(body_raw)
+                except ValueError as e:
                     raise errors.InputParsingError(
                         f"Invalid JSON payload: {str(e)}"
                     ) from e

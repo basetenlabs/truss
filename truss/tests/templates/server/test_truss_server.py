@@ -403,13 +403,15 @@ async def test_execute_request_sets_none_when_no_request_id_header(app_path):
         mock_request_id_context.set.assert_called_once_with(None)
 
 
-def test_untyped_json_input(app_path):
+@pytest.mark.anyio
+async def test_invalid_untyped_json(app_path):
     with _clear_truss_server_modules(), _change_directory(app_path):
-        loads = importlib.import_module("truss_server")._load_json_input
-        for encoding in ("utf-8", "utf-8-sig", "utf-16", "utf-32"):
-            assert loads('{"prompt":"音"}'.encode(encoding)) == {"prompt": "音"}
-        with pytest.raises(json.JSONDecodeError):
-            loads(b'{"ids":]}')
+        server = importlib.import_module("truss_server")
+        endpoints = _get_endpoints(app_path)
+        with pytest.raises(
+            server.errors.InputParsingError, match="Invalid JSON payload"
+        ):
+            await endpoints.predict("model", _make_connected_request(), b'{"ids":]}')
 
 
 @pytest.mark.anyio
