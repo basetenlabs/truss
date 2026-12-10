@@ -45,6 +45,7 @@ from prometheus_client import (
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 from starlette.responses import Response
+from starlette_native_compression import CompressionMiddleware
 
 PYDANTIC_MAJOR_VERSION = int(pydantic.VERSION.split(".")[0])
 
@@ -561,6 +562,23 @@ class TrussServer:
         # Above `exception_handlers` only triggers on exact exception classes.
         # This here is a fallback to add our custom headers in all other cases.
         app.add_exception_handler(Exception, errors.exception_handler)
+
+        decompress_requests = os.getenv(
+            "TRUSS_ENABLE_REQUEST_DECOMPRESSION", "1"
+        ).strip().lower() in {"1", "true"}
+        compress_responses = os.getenv(
+            "TRUSS_ENABLE_RESPONSE_COMPRESSION", "1"
+        ).strip().lower() in {"1", "true"}
+        if not self._config.get("live_reload", False) and (
+            decompress_requests or compress_responses
+        ):
+            app.add_middleware(
+                CompressionMiddleware,
+                decompress_requests=decompress_requests,
+                compress_responses=compress_responses,
+                max_compressed_size=100 * 1024 * 1024,
+                max_decoded_size=100 * 1024 * 1024,
+            )
 
         # Unregister default prometheus metrics collectors
         REGISTRY.unregister(process_collector.PROCESS_COLLECTOR)

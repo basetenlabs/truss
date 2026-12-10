@@ -15,14 +15,37 @@ const platformPackages = fs
     const packagePath = path.join(directory, "package.json")
     const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"))
     const binaryPath = path.join(directory, packageJson.main)
-    return { binaryPath, directory, packageJson }
+    return { binaryPath, packagePath, packageJson }
   })
 
-const preparedPackages = platformPackages.filter(({ binaryPath }) =>
-  fs.existsSync(binaryPath)
-)
+// Releases can contain a subset of the configured targets. Use the downloaded
+// artifacts as the source of truth even if npm/ contains an older local build.
+let preparedPackages
+if (process.argv.includes("--collect-artifacts")) {
+  const artifacts = new Map()
+  const directory = path.join(workspace, "artifacts")
+  for (const file of fs.readdirSync(directory, { recursive: true })) {
+    if (!file.endsWith(".node")) continue
+    const name = path.basename(file)
+    if (artifacts.has(name)) throw new Error(`Duplicate artifact ${name}`)
+    artifacts.set(name, path.join(directory, file))
+  }
+  preparedPackages = platformPackages.filter(({ binaryPath, packageJson }) => {
+    if (artifacts.has(packageJson.main)) return true
+    if (fs.existsSync(binaryPath)) throw new Error(`Stale platform binary ${binaryPath}`)
+    return false
+  })
+  if (preparedPackages.length !== artifacts.size) {
+    throw new Error("A downloaded native binary has no matching platform package")
+  }
+  for (const { binaryPath, packageJson } of preparedPackages) {
+    fs.copyFileSync(artifacts.get(packageJson.main), binaryPath)
+  }
+} else {
+  preparedPackages = platformPackages.filter(({ binaryPath }) => fs.existsSync(binaryPath))
+}
 const skippedPackages = platformPackages.filter(
-  ({ binaryPath }) => !fs.existsSync(binaryPath)
+  (pkg) => !preparedPackages.includes(pkg)
 )
 
 if (preparedPackages.length === 0) {
@@ -51,6 +74,15 @@ const optionalDependencies = Object.fromEntries(
 
 if (Object.keys(optionalDependencies).length !== preparedPackages.length) {
   throw new Error("Platform package names must be unique")
+}
+
+if (!rootPackage.repository?.url) {
+  throw new Error("Root package is missing the repository URL required for npm provenance")
+}
+
+for (const { packagePath, packageJson } of preparedPackages) {
+  packageJson.repository = rootPackage.repository
+  fs.writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`)
 }
 
 rootPackage.optionalDependencies = optionalDependencies

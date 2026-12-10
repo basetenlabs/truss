@@ -292,6 +292,7 @@ def prepare_push(
         interactive_session=training_job.interactive_session,
         workspace=training_job.workspace,
         weights=training_job.weights,
+        bdn=training_job.bdn,
         enable_baseten_workdir=training_job.enable_baseten_workdir,
         runtime_artifacts=[
             S3Artifact(s3_key=credentials["s3_key"], s3_bucket=credentials["s3_bucket"])
@@ -334,6 +335,7 @@ def _apply_cli_overrides(
     entrypoint: Optional[str] = None,
     priority: Optional[int] = None,
     spot: bool = False,
+    runtime_oidc: bool = False,
 ) -> None:
     """Apply CLI flag overrides to the training project configuration."""
     if interactive_trigger is not None or interactive_timeout_minutes is not None:
@@ -399,6 +401,10 @@ def _apply_cli_overrides(
         # warning would fire on the common path (no availability_model set in config).
         training_project.job.compute.availability_model = AvailabilityModel.SPOT
 
+    if runtime_oidc:
+        # No warning: an explicit `enabled: false` in the config is indistinguishable from the default.
+        training_project.job.runtime.oidc.enabled = True
+
 
 def create_training_job(
     remote_provider: BasetenRemote,
@@ -414,6 +420,7 @@ def create_training_job(
     entrypoint: Optional[str] = None,
     priority: Optional[int] = None,
     spot: bool = False,
+    runtime_oidc: bool = False,
 ) -> dict:
     if job_name_from_cli:
         if training_project.job.name:
@@ -436,6 +443,7 @@ def create_training_job(
         entrypoint=entrypoint,
         priority=priority,
         spot=spot,
+        runtime_oidc=runtime_oidc,
     )
 
     source_dir = config.absolute().parent

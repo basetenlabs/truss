@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import importlib
 import json
 import logging
@@ -24,6 +25,12 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from truss.templates.shared import log_config, serialization
+
+_HTTP_CODECS = {"gzip": gzip}
+if sys.version_info >= (3, 14):
+    from compression import zstd
+
+    _HTTP_CODECS["zstd"] = zstd
 
 
 @pytest.fixture
@@ -110,6 +117,70 @@ def _make_connected_request(request_id=None):
     )
     mock_request.is_disconnected = AsyncMock(return_value=False)
     return mock_request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", _HTTP_CODECS)
+@pytest.mark.parametrize(
+    "decode, encode, live_reload",
+    [
+        (None, None, False),
+        (False, False, False),
+        (None, False, False),
+        (False, None, False),
+        (True, True, False),
+        (None, None, True),
+        (True, True, True),
+    ],
+    ids=[
+        "default",
+        "off",
+        "request-only",
+        "response-only",
+        "both-explicit",
+        "live-reload-default",
+        "live-reload-explicit",
+    ],
+)
+async def test_http_compression(
+    app_path, monkeypatch, decode, encode, live_reload, encoding
+):
+    for flag, enabled in (
+        ("TRUSS_ENABLE_REQUEST_DECOMPRESSION", decode),
+        ("TRUSS_ENABLE_RESPONSE_COMPRESSION", encode),
+    ):
+        if enabled is None:
+            monkeypatch.delenv(flag, raising=False)
+        else:
+            monkeypatch.setenv(flag, str(enabled))
+
+    expect_decoded = decode is not False and not live_reload
+    expect_encoded = encode is not False and not live_reload
+    module = importlib.import_module("truss_server")
+    monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    config["live_reload"] = live_reload
+    app = module.TrussServer(8080, config).create_application()
+
+    @app.post("/echo")
+    async def echo(request: Request):
+        return Response(await request.body())
+
+    codec = _HTTP_CODECS[encoding]
+    body = codec.compress(b"hello")
+    accept = f"{encoding}, identity;q=0"
+    headers = {"Content-Encoding": encoding, "Accept-Encoding": accept}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
+    ) as client:
+        async with client.stream("POST", "/echo", content=body) as response:
+            wire_body = b"".join([chunk async for chunk in response.aiter_raw()])
+    assert response.status_code == 200
+    assert response.headers.get("Content-Encoding") == (
+        encoding if expect_encoded else None
+    )
+    result = codec.decompress(wire_body) if expect_encoded else wire_body
+    assert result == (b"hello" if expect_decoded else body)
 
 
 @pytest.mark.asyncio

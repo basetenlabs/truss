@@ -11,6 +11,7 @@ from typing import (
     overload,
 )
 
+from truss.remote.remote_factory import RemoteFactory
 from truss_chains import framework, private_types, public_types
 from truss_chains.deployment import deployment_client
 from truss_chains.remote_chainlet.truss_chainlet import TrussHandle
@@ -54,6 +55,7 @@ def depends(  # type: ignore[overload-overlap]
     timeout_sec: float = ...,
     use_binary: bool = ...,
     concurrency_limit: int = ...,
+    compress_requests: bool = ...,
 ) -> TrussHandle: ...
 
 
@@ -64,6 +66,7 @@ def depends(
     timeout_sec: float = ...,
     use_binary: bool = ...,
     concurrency_limit: int = ...,
+    compress_requests: bool = ...,
 ) -> framework.ChainletT: ...
 
 
@@ -73,6 +76,7 @@ def depends(
     timeout_sec: float = public_types.DEFAULT_TIMEOUT_SEC,
     use_binary: bool = False,
     concurrency_limit: int = public_types.DEFAULT_CONCURRENCY_LIMIT,
+    compress_requests: bool = False,
 ) -> Union[TrussHandle, framework.ChainletT]:
     """Sets a "symbolic marker" to indicate to the framework that a chainlet is a
     dependency of another chainlet. The return value of ``depends`` is intended to be
@@ -105,6 +109,8 @@ def depends(
           remote chainlet. Excessive requests will be queued and a warning
           will be shown. Try to design your algorithm in a way that spreads requests
           evenly over time so that this the default value can be used.
+        compress_requests: Use Zstandard for requests of at least 1 KiB when it reduces
+          their size. Requires a local encoder and request decompression on the receiver.
 
     Returns:
         A "symbolic marker" to be used as a default argument in a chainlet's
@@ -115,6 +121,7 @@ def depends(
         timeout_sec=timeout_sec,
         use_binary=use_binary,
         concurrency_limit=concurrency_limit,
+        compress_requests=compress_requests,
     )
     # The type error is silenced to because chains framework will at runtime inject
     # a corresponding instance. Nonetheless, we want to use a type annotation here,
@@ -171,7 +178,7 @@ def push(
     publish: bool = True,
     promote: bool = True,
     only_generate_trusses: bool = False,
-    remote: str = "baseten",
+    remote: Optional[str] = None,
     environment: Optional[str] = None,
     progress_bar: Optional[Type["progress.Progress"]] = None,
     include_git_info: bool = False,
@@ -190,8 +197,8 @@ def push(
         only_generate_trusses: Used for debugging purposes. If set to True, only the
           underlying Truss models for the chainlets are generated in
           ``/tmp/.chains_generated``.
-        remote: name of a remote config in `.trussrc`. If not provided, it will be
-          inquired.
+        remote: name of a remote config in `.trussrc`. Defaults to the remote set by
+          the BASETEN_TRUSS_AUTH_* environment variables if any, otherwise "baseten".
         environment: The name of an environment to promote deployment into.
         progress_bar: Optional `rich.progress.Progress` if output is desired.
         include_git_info: Whether to attach git versioning info (sha, branch, tag) to
@@ -208,7 +215,7 @@ def push(
         publish=publish,
         promote=promote,
         only_generate_trusses=only_generate_trusses,
-        remote=remote,
+        remote=remote or RemoteFactory.default_remote_name(),
         environment=environment,
         include_git_info=include_git_info,
         working_dir=pathlib.Path(inspect.getfile(entrypoint)).parent,

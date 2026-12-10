@@ -1,4 +1,4 @@
-from truss.base.truss_config import WeightsSource
+from truss.base.truss_config import BDNConfig, BDNVolumeMount, WeightsSource
 from truss_train.definitions import (
     AvailabilityModel,
     AWSAssumeRoleDockerAuth,
@@ -23,6 +23,7 @@ from truss_train.definitions import (
     ModelWeightsFormat,
     RegistrySecretDockerAuth,
     Runtime,
+    RuntimeOIDC,
     SecretReference,
     TrainingJob,
     TrainingProject,
@@ -35,6 +36,7 @@ __all__ = [
     "AvailabilityModel",
     "Compute",
     "Runtime",
+    "RuntimeOIDC",
     "SecretReference",
     "TrainingJob",
     "TrainingProject",
@@ -59,5 +61,7 @@ __all__ = [
     "DockerAuth",
     "Image",
     "WeightsSource",
+    "BDNConfig",
+    "BDNVolumeMount",
     "Workspace",
 ]

@@ -1,4 +1,6 @@
-#! /bin/bash
-uv sync
-uv run pre-commit install
+#!/usr/bin/env bash
+set -e
+
+uv sync --locked
+uv run --locked pre-commit install
 git lfs install

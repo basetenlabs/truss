@@ -1,13 +1,13 @@
 [project]
 name = "truss"
-version = "0.18.40"
+version = "0.18.47"
 description = "A seamless bridge from model development to model delivery"
 authors = [
     { name = "Pankaj Gupta", email = "no-reply@baseten.co" },
     { name = "Phil Howes", email = "no-reply@baseten.co" },
 ]
 # When updating requires-python, also update classifiers below to match.
-requires-python = ">=3.9,<3.15"
+requires-python = ">=3.9,<3.16"
 readme = "README.md"
 license = "MIT"
 keywords = [
@@ -24,6 +24,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
     "huggingface_hub>=0.25.0",
@@ -37,7 +38,7 @@ dependencies = [
     "certifi>=2026.10.19",
     "click>=8.0.3,<9",
     "google-cloud-storage>=2.10.0",
-    "httpx>=0.24.1",
+    "httpx[zstd]>=0.27.1",
     "httpx-ws>=0.7.1,<0.8",
     "inquirerpy>=0.3.4,<0.4",
     "keyring>=25,<26",
@@ -54,7 +55,7 @@ dependencies = [
     "ruff>=0.4.8",
     "tenacity>=8.0.1",
     "watchfiles>=0.19.0,<0.20",
-    "truss-transfer>=0.0.42,<0.0.45",
+    "truss-transfer>=0.0.45,<0.0.46",
 ]
 
 [project.urls]
@@ -96,7 +97,7 @@ dev-server = [
     "fastapi>0.114",
     "flask>=2.3.3,<3",
     "msgpack>=1.0.2",
-    "b10-msgpack-numpy>=0.4.8",
+    "b10-msgpack-numpy>=0.4.8.1",
     "numpy>=1.23.5",
     "opentelemetry-api>=1.25.0",
     "opentelemetry-exporter-otlp>=1.25.0",
@@ -105,6 +106,7 @@ dev-server = [
     "uvicorn>=0.24.0",
     "uvloop>=0.17.0; sys_platform != 'win32'",
     "websockets>=14.0",
+    "starlette-native-compression==0.1.6",
 ]
 
 [tool.uv]

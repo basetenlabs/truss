@@ -25,16 +25,6 @@ impl Default for ProxyConfig {
     }
 }
 
-impl ProxyConfig {
-    /// Get the target URL for a request, using per-request override if available,
-    /// otherwise falling back to the default target URL
-    pub fn get_target_url(&self, per_request_target: Option<String>) -> Result<String, String> {
-        per_request_target
-            .or(self.default_target_url.clone())
-            .ok_or_else(|| "No target URL configured".to_string())
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct TokenizerConfig {
     pub model_id: String,

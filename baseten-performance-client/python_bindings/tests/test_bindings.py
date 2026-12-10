@@ -1,6 +1,10 @@
+import asyncio
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from threading import Event, Thread, get_ident
 
+import pytest
 from baseten_performance_client import (
     PerformanceClient,
     RequestProcessingPreference,
@@ -263,14 +267,30 @@ def test_get_wrapper_from_client_and_reuse():
     assert client2 is not None
 
 
-def _record_request_headers(run):
-    """Runs run(client) against a local server and returns each request's headers."""
+def _record_request_headers(run, rejected_tokens=(), fail_first=False, **client_kwargs):
+    """Runs run(client) against a local server and returns each request's headers.
+
+    Bearer tokens in rejected_tokens get the 401 Baseten answers a refused token with.
+    """
     seen = []
+    client_kwargs.setdefault("api_key", "test-key")
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             seen.append(dict(self.headers))
             self.rfile.read(int(self.headers["Content-Length"]))
+            token = self.headers["authorization"][len("Bearer ") :]
+            if fail_first and len(seen) == 1:
+                self.send_error(503)
+                return
+            if token in rejected_tokens:
+                self.send_response(401)
+                self.send_header(
+                    "WWW-Authenticate", 'Bearer realm="baseten", error="invalid_token"'
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -282,7 +302,9 @@ def _record_request_headers(run):
         try:
             run(
                 PerformanceClient(
-                    f"http://127.0.0.1:{server.server_port}", "test-key", http_version=1
+                    f"http://127.0.0.1:{server.server_port}",
+                    http_version=1,
+                    **client_kwargs,
                 )
             )
         finally:
@@ -323,3 +345,148 @@ def test_send_batch_key():
     for headers in keyed:
         assert headers["x-baseten-customer-request-id"].startswith(f"{key}-")
     assert "x-baseten-batch-key" not in unkeyed
+
+
+class _TokenProvider:
+    def __init__(self, *tokens):
+        self._tokens = iter(tokens)
+        self.threads = []
+
+    def __call__(self):
+        self.threads.append(get_ident())
+        return next(self._tokens)
+
+
+def test_default_cache_shares_token_across_batches_and_retries():
+    provider = _TokenProvider("token-1", "token-2")
+    preference = RequestProcessingPreference(max_concurrent_requests=1, max_retries=1)
+
+    def run(client):
+        client.batch_post("/echo", [{}, {}, {}], preference=preference)
+        client.batch_post("/echo", [{}])
+
+    seen = _record_request_headers(run, fail_first=True, api_key=provider)
+    assert [h["authorization"] for h in seen] == ["Bearer token-1"] * 5
+    assert provider.threads == [get_ident()]
+
+
+def test_cache_expires_and_overrides_leave_the_cached_token_intact():
+    provider = _TokenProvider("first", "second")
+
+    def run(client):
+        client.batch_post("/echo", [{}])
+        pref = RequestProcessingPreference(primary_api_key_override="override")
+        client.batch_post("/echo", [{}], preference=pref)
+        client.batch_post("/echo", [{}])
+        time.sleep(15)
+        client.batch_post("/echo", [{}])
+
+    seen = _record_request_headers(run, api_key=provider)
+    assert [h["authorization"] for h in seen] == [
+        "Bearer first",
+        "Bearer override",
+        "Bearer first",
+        "Bearer second",
+    ]
+    assert provider.threads == [get_ident()] * 2
+
+
+def test_older_overlapping_lookup_cannot_replace_newer_cached_token():
+    started = Event()
+    finish = Event()
+
+    def provider():
+        if started.is_set():
+            return "newer"
+        started.set()
+        assert finish.wait(timeout=5)
+        return "older"
+
+    def run(client):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(client.batch_post, "/echo", [{}])
+            try:
+                assert started.wait(timeout=5)
+                client.batch_post("/echo", [{}])
+            finally:
+                finish.set()
+            first.result(timeout=5)
+        client.batch_post("/echo", [{}])
+
+    seen = _record_request_headers(run, api_key=provider)
+    assert [h["authorization"] for h in seen] == [
+        "Bearer newer",
+        "Bearer older",
+        "Bearer newer",
+    ]
+
+
+def test_override_bypasses_provider():
+    def run(client):
+        pref = RequestProcessingPreference(primary_api_key_override="override")
+        client.batch_post("/echo", [{}], preference=pref)
+
+    provider = _TokenProvider()
+    seen = _record_request_headers(run, api_key=provider)
+    assert seen[0]["authorization"] == "Bearer override"
+    assert provider.threads == []
+
+
+def test_unauthorized_response_surfaces_without_retry():
+    import requests
+
+    provider = _TokenProvider("stale")
+
+    def run(client):
+        with pytest.raises(requests.exceptions.HTTPError):
+            client.batch_post(
+                "/echo", [{}], preference=RequestProcessingPreference(max_retries=2)
+            )
+
+    seen = _record_request_headers(run, rejected_tokens={"stale"}, api_key=provider)
+    assert [headers["authorization"] for headers in seen] == ["Bearer stale"]
+
+
+def test_async_calls_share_cached_token_before_returning():
+    provider = _TokenProvider("first")
+
+    def run(client):
+        async def call():
+            first = client.async_batch_post("/echo", [{}, {}])
+            second = client.async_batch_post_as_completed("/echo", [{}, {}, {}])
+            assert provider.threads == [get_ident()]
+            assert len([item async for item in second]) == 3
+            await first
+
+        asyncio.run(call())
+
+    seen = _record_request_headers(run, api_key=provider)
+    assert [h["authorization"] for h in seen] == ["Bearer first"] * 5
+
+
+def test_provider_exception_fails_the_call():
+    def fail():
+        raise RuntimeError("identity provider unavailable")
+
+    def run(client):
+        with pytest.raises(RuntimeError, match="identity provider unavailable"):
+            client.batch_post("/echo", [{}])
+
+    assert _record_request_headers(run, api_key=fail) == []
+
+
+@pytest.mark.parametrize("value,error", [(None, TypeError), ("", ValueError)])
+def test_invalid_token_fails_before_sending(value, error):
+    def run(client):
+        with pytest.raises(error):
+            client.batch_post("/echo", [{}])
+
+    assert _record_request_headers(run, api_key=lambda: value) == []
+
+
+def test_api_key_accepts_a_string_or_callable():
+    with pytest.raises(TypeError, match="string or callable"):
+        PerformanceClient("http://127.0.0.1:1", api_key=42)
+    client = PerformanceClient("http://127.0.0.1:1", lambda: "token")
+    with pytest.raises(ValueError, match="no static api_key"):
+        _ = client.api_key

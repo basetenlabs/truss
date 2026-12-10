@@ -191,6 +191,11 @@ def _resolve_team_name(
     help="Run on interruptible spot capacity (overrides availability_model in the config). "
     "You are responsible for checkpointing your own progress.",
 )
+@click.option(
+    "--runtime-oidc",
+    is_flag=True,
+    help="Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container.",
+)
 @common.common_options()
 def push_training_job(
     config: Path,
@@ -205,6 +210,7 @@ def push_training_job(
     entrypoint: Optional[str],
     priority: Optional[int],
     spot: bool,
+    runtime_oidc: bool,
 ):
     """Run a training job"""
     from truss_train import deployment, loader
@@ -243,6 +249,7 @@ def push_training_job(
                 entrypoint=entrypoint,
                 priority=priority,
                 spot=spot,
+                runtime_oidc=runtime_oidc,
             )
 
     # Note: This post create logic needs to happen outside the context
@@ -1147,7 +1154,7 @@ def capacity():
 @common.common_options()
 @click.option("--remote", type=str, required=False, help="Name of the remote to use")
 def view_capacity(remote: Optional[str]):
-    """Show GPU capacity limits and current usage for the organization."""
+    """Show GPU quotas and current usage for the organization."""
     if not remote:
         remote = remote_cli.inquire_remote_name()
     remote_provider: BasetenRemote = cast(
@@ -1173,12 +1180,12 @@ def view_capacity(remote: Optional[str]):
     "team_capacity",
     type=int,
     required=True,
-    help="Max concurrent GPUs of this type the team may use. Org-admin only.",
+    help="GPU quota for this type: the most GPUs the team's on-demand jobs can use at once. Org-admin only.",
 )
 def update_capacity(
     remote: Optional[str], team: str, gpu_type: str, team_capacity: int
 ):
-    """Update a team's GPU capacity limit. Org-admin only."""
+    """Update a team's GPU quota. Org-admin only."""
     if not remote:
         remote = remote_cli.inquire_remote_name()
     remote_provider: BasetenRemote = cast(
@@ -1198,7 +1205,7 @@ def update_capacity(
         sys.exit(1)
     console.print(
         f"Updated {updated_capacity['team_name']}'s {updated_capacity['gpu_type']} "
-        f"capacity to {updated_capacity['limit']}.",
+        f"GPU quota to {updated_capacity['limit']}.",
         style="green",
     )
 
@@ -1293,7 +1300,7 @@ def _print_workstation_json(
 @click.option(
     "--node-count",
     "node_count",
-    type=click.IntRange(1, 16),
+    type=click.IntRange(1, 1024),
     default=None,
     help="Number of nodes (each with 8 GPUs). Mutually exclusive with --gpu-count.",
 )

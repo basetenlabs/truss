@@ -1,3 +1,4 @@
+use crate::auth::{Credential, ProvidedToken, TokenProvider};
 use crate::cancellation::JoinSetGuard;
 use crate::client_spans::start_call_span;
 use crate::constants::*;
@@ -8,14 +9,73 @@ use crate::http_client::*;
 use crate::split_policy::*;
 use crate::utils::process_joinset_outcome;
 
+use futures::{stream, Stream, StreamExt};
 use opentelemetry::trace::{Span as _, Status};
 use reqwest::Client;
 use std::ops::Deref;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tracing;
+
+/// A single completed batch POST and its position in the original input.
+#[derive(Debug)]
+pub struct BatchPostItem {
+    pub index: usize,
+    pub data: rmpv::Value,
+    pub response_headers: HeaderMap,
+    pub duration: Duration,
+}
+
+/// Batch POST responses in completion order. Dropping the stream aborts pending requests.
+pub type BatchPostStream = Pin<Box<dyn Stream<Item = Result<BatchPostItem, ClientError>> + Send>>;
+
+// The bindings can send text backed by their own storage. These wire payloads
+// leave the public Rust request types and constructors concrete.
+#[derive(serde::Serialize)]
+struct EmbeddingsPayload<T> {
+    input: Vec<T>,
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encoding_format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dimensions: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct RerankPayload<T, Q> {
+    query: SharedQuery<Q>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    raw_scores: bool,
+    return_text: bool,
+    texts: Vec<T>,
+    truncate: bool,
+    truncation_direction: String,
+}
+
+#[derive(serde::Serialize)]
+struct ClassifyPayload<T> {
+    inputs: Vec<[T; 1]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    raw_scores: bool,
+    truncate: bool,
+    truncation_direction: String,
+}
+
+// The same rerank query is serialized with each batch.
+struct SharedQuery<T>(Arc<T>);
+
+impl<T: serde::Serialize> serde::Serialize for SharedQuery<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(serializer)
+    }
+}
 
 /// HTTP client wrapper that supports both HTTP/1.1 and HTTP/2
 ///
@@ -163,8 +223,12 @@ pub struct PerformanceClientCore {
     /// API key for authentication
     ///
     /// This can be set during client creation or read from the
-    /// `PERFORMANCE_CLIENT_API_KEY` environment variable.
+    /// `PERFORMANCE_CLIENT_API_KEY` environment variable. Empty when the client
+    /// was created with a token provider.
     pub api_key: String,
+
+    /// Supplies the bearer token instead of `api_key` when set
+    token_provider: Option<Arc<ProvidedToken>>,
 
     /// Base URL for the API endpoint
     ///
@@ -192,7 +256,47 @@ impl PerformanceClientCore {
         endpoint_pool: Option<Arc<EndpointPool>>,
     ) -> Result<Self, ClientError> {
         let api_key = Self::get_api_key(api_key)?;
+        Self::build(
+            base_url,
+            api_key,
+            None,
+            http_version,
+            client_wrapper,
+            proxy,
+            endpoint_pool,
+        )
+    }
 
+    /// Create a client that authenticates every request with a token from `token_provider`,
+    /// for short-lived credentials that must be refreshed while the client is in use.
+    pub fn new_with_token_provider(
+        base_url: String,
+        token_provider: Arc<dyn TokenProvider>,
+        http_version: u8,
+        client_wrapper: Option<Arc<HttpClientWrapper>>,
+        proxy: Option<String>,
+        endpoint_pool: Option<Arc<EndpointPool>>,
+    ) -> Result<Self, ClientError> {
+        Self::build(
+            base_url,
+            String::new(),
+            Some(token_provider),
+            http_version,
+            client_wrapper,
+            proxy,
+            endpoint_pool,
+        )
+    }
+
+    fn build(
+        base_url: String,
+        api_key: String,
+        token_provider: Option<Arc<dyn TokenProvider>>,
+        http_version: u8,
+        client_wrapper: Option<Arc<HttpClientWrapper>>,
+        proxy: Option<String>,
+        endpoint_pool: Option<Arc<EndpointPool>>,
+    ) -> Result<Self, ClientError> {
         let client_wrapper = if let Some(wrapper) = client_wrapper {
             wrapper
         } else {
@@ -216,12 +320,21 @@ impl PerformanceClientCore {
 
         let client = PerformanceClientCore {
             api_key,
+            token_provider: token_provider.map(|provider| Arc::new(ProvidedToken::new(provider))),
             base_url: base_url.into(),
             client_wrapper,
             endpoint_router,
         };
 
         Ok(client)
+    }
+
+    /// The credential requests use unless a call overrides it.
+    pub fn credential(&self) -> Credential {
+        match &self.token_provider {
+            Some(provider) => Credential::TokenProvider(Arc::clone(provider)),
+            None => Credential::ApiKey(self.api_key.clone()),
+        }
     }
 
     pub fn get_api_key(api_key: Option<String>) -> Result<String, ClientError> {
@@ -321,12 +434,16 @@ impl PerformanceClientCore {
                 .http2_initial_stream_window_size(HTTP2_WINDOW_SIZE)
                 .http2_max_frame_size(65_536)
                 .http2_prior_knowledge()
+                .http2_keep_alive_interval(HTTP2_KEEP_ALIVE_INTERVAL)
+                .http2_keep_alive_timeout(HTTP2_KEEP_ALIVE_TIMEOUT)
+                .http2_keep_alive_while_idle(true)
                 .pool_max_idle_per_host(16);
         } else {
             client_builder = client_builder.http1_only().pool_max_idle_per_host(512);
         }
 
         client_builder
+            .connect_timeout(HTTP_CONNECT_TIMEOUT)
             .pool_idle_timeout(Duration::from_secs(30))
             .tcp_nodelay(true)
             .user_agent(concat!(
@@ -354,17 +471,17 @@ impl PerformanceClientCore {
     // Generic batch processing method - handles pre-batched requests for ALL API types
     // Uses JoinSetGuard for automatic cancellation on drop (RAII pattern)
     #[allow(clippy::too_many_arguments)]
-    async fn process_batched_requests<T, R>(
+    async fn process_batched_requests<I, T, R>(
         &self,
-        batches: Vec<Vec<String>>,
+        batches: Vec<Vec<I>>,
         config: &RequestProcessingConfig,
-        create_payload: impl Fn(Vec<String>) -> T + Send + Sync + 'static,
+        create_payload: impl Fn(Vec<I>) -> T + Send + Sync + 'static,
         endpoint_path: Arc<str>,
         adjust_indices: impl Fn(&mut R, usize) + Send + Sync + 'static,
         total_timeout: Option<Duration>,
     ) -> Result<(R, Vec<Duration>, Vec<HeaderMap>, Duration), ClientError>
     where
-        T: serde::Serialize + Clone + Send + Sync + 'static,
+        T: serde::Serialize + Send + Sync + 'static,
         R: serde::de::DeserializeOwned + Combinable + Send + 'static,
     {
         let start_time = std::time::Instant::now();
@@ -409,8 +526,6 @@ impl PerformanceClientCore {
 
             // Only clone what's needed inside the async block
             let client_wrapper = self.client_wrapper.clone();
-            // Per-call key: the preference override if set, otherwise the client key.
-            let api_key = config_clone.api_key_primary.clone();
             let semaphore = Arc::clone(&semaphore);
 
             // Create payload and URL outside async block
@@ -433,7 +548,6 @@ impl PerformanceClientCore {
                     &client,
                     request_suffix,
                     payload,
-                    api_key,
                     request_timeout_duration,
                     &config_clone,
                     request_customer_id,
@@ -531,22 +645,6 @@ impl PerformanceClientCore {
         ))
     }
 
-    // Helper to create batches with policy and config
-    fn create_batches_with_config(
-        &self,
-        inputs: Vec<String>,
-        config: &RequestProcessingConfig,
-    ) -> Vec<Vec<String>> {
-        if let Some(max_chars) = config.max_chars_per_request {
-            let policy = SplitPolicy::max_chars_per_request(max_chars, config.batch_size);
-            inputs.split(&policy)
-        } else {
-            inputs
-                .chunks(config.batch_size)
-                .map(|chunk| chunk.to_vec())
-                .collect()
-        }
-    }
     // Core embeddings processing logic with unified interface
     // Cancellation: dropping this future will automatically abort all in-flight requests
     pub async fn process_embeddings_requests(
@@ -566,18 +664,52 @@ impl PerformanceClientCore {
         ),
         ClientError,
     > {
+        self.process_embeddings_with_text(
+            texts,
+            model,
+            encoding_format,
+            dimensions,
+            user,
+            preference,
+        )
+        .await
+    }
+
+    /// Process embedding requests with text that may retain external storage.
+    #[doc(hidden)]
+    pub async fn process_embeddings_with_text(
+        &self,
+        texts: Vec<impl AsRef<str> + serde::Serialize + Send + Sync + 'static>,
+        model: String,
+        encoding_format: Option<String>,
+        dimensions: Option<u32>,
+        user: Option<String>,
+        preference: &RequestProcessingPreference,
+    ) -> Result<
+        (
+            CoreOpenAIEmbeddingsResponse,
+            Vec<Duration>,
+            Vec<HeaderMap>,
+            Duration,
+        ),
+        ClientError,
+    > {
         // Create and validate config from preference
         let config = preference
-            .pair_with_request_validate_and_convert(
+            .pair_with_credential_validate_and_convert(
                 self.base_url.to_string(),
                 texts.len(),
-                self.api_key.clone(),
+                self.credential(),
             )?
             .with_endpoint_router(Arc::clone(&self.endpoint_router));
         let mut config = self.maybe_pin_initial_endpoint(config);
         let mut span = start_call_span(&mut config, "perfclient.embed")?;
         // Create batches
-        let batches = self.create_batches_with_config(texts, &config);
+        let batches = split_texts(
+            texts.into_iter(),
+            config.batch_size,
+            config.max_chars_per_request,
+        );
 
         let endpoint_path: Arc<str> = "/v1/embeddings".into();
 
@@ -587,7 +719,7 @@ impl PerformanceClientCore {
             .process_batched_requests(
                 batches,
                 &config,
-                move |batch| CoreOpenAIEmbeddingsRequest {
+                move |batch| EmbeddingsPayload {
                     input: batch,
                     model: model.clone(),
                     encoding_format: encoding_format.clone(),
@@ -629,19 +761,51 @@ impl PerformanceClientCore {
         truncation_direction: String,
         preference: &RequestProcessingPreference,
     ) -> Result<(CoreRerankResponse, Vec<Duration>, Vec<HeaderMap>, Duration), ClientError> {
+        self.process_rerank_with_text(
+            query,
+            texts,
+            raw_scores,
+            model,
+            return_text,
+            truncate,
+            truncation_direction,
+            preference,
+        )
+        .await
+    }
+
+    /// Process rerank requests with a query and texts that may retain external storage.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn process_rerank_with_text(
+        &self,
+        query: impl serde::Serialize + Send + Sync + 'static,
+        texts: Vec<impl AsRef<str> + serde::Serialize + Send + Sync + 'static>,
+        raw_scores: bool,
+        model: Option<String>,
+        return_text: bool,
+        truncate: bool,
+        truncation_direction: String,
+        preference: &RequestProcessingPreference,
+    ) -> Result<(CoreRerankResponse, Vec<Duration>, Vec<HeaderMap>, Duration), ClientError> {
         // Create and validate config from preference
         let config = preference
-            .pair_with_request_validate_and_convert(
+            .pair_with_credential_validate_and_convert(
                 self.base_url.to_string(),
                 texts.len(),
-                self.api_key.clone(),
+                self.credential(),
             )?
             .with_endpoint_router(Arc::clone(&self.endpoint_router));
         let mut config = self.maybe_pin_initial_endpoint(config);
         let mut span = start_call_span(&mut config, "perfclient.rerank")?;
 
         // Create batches
-        let batches = self.create_batches_with_config(texts, &config);
+        let batches = split_texts(
+            texts.into_iter(),
+            config.batch_size,
+            config.max_chars_per_request,
+        );
+        let query = Arc::new(query);
 
         let endpoint_path: Arc<str> = "/rerank".into();
 
@@ -651,8 +815,8 @@ impl PerformanceClientCore {
             .process_batched_requests(
                 batches,
                 &config,
-                move |batch| CoreRerankRequest {
-                    query: query.clone(),
+                move |batch| RerankPayload {
+                    query: SharedQuery(Arc::clone(&query)),
                     texts: batch,
                     model: model.clone(),
                     raw_scores,
@@ -703,19 +867,53 @@ impl PerformanceClientCore {
         ),
         ClientError,
     > {
+        self.process_classify_with_text(
+            inputs,
+            model,
+            raw_scores,
+            truncate,
+            truncation_direction,
+            preference,
+        )
+        .await
+    }
+
+    /// Process classification requests with text that may retain external storage.
+    #[doc(hidden)]
+    pub async fn process_classify_with_text(
+        &self,
+        inputs: Vec<impl AsRef<str> + serde::Serialize + Send + Sync + 'static>,
+        model: Option<String>,
+        raw_scores: bool,
+        truncate: bool,
+        truncation_direction: String,
+        preference: &RequestProcessingPreference,
+    ) -> Result<
+        (
+            CoreClassificationResponse,
+            Vec<Duration>,
+            Vec<HeaderMap>,
+            Duration,
+        ),
+        ClientError,
+    > {
         // Create and validate config from preference
         let config = preference
-            .pair_with_request_validate_and_convert(
+            .pair_with_credential_validate_and_convert(
                 self.base_url.to_string(),
                 inputs.len(),
-                self.api_key.clone(),
+                self.credential(),
             )?
             .with_endpoint_router(Arc::clone(&self.endpoint_router));
         let mut config = self.maybe_pin_initial_endpoint(config);
         let mut span = start_call_span(&mut config, "perfclient.classify")?;
 
         // Create batches
-        let batches = self.create_batches_with_config(inputs, &config);
+        let batches = split_texts(
+            inputs.into_iter(),
+            config.batch_size,
+            config.max_chars_per_request,
+        );
 
         let endpoint_path: Arc<str> = "/predict".into();
 
@@ -725,16 +923,12 @@ impl PerformanceClientCore {
             .process_batched_requests(
                 batches,
                 &config,
-                move |batch| {
-                    // Convert each string to Vec<String> as expected by the API
-                    let inputs: Vec<Vec<String>> = batch.into_iter().map(|s| vec![s]).collect();
-                    CoreClassifyRequest {
-                        inputs,
-                        model: model.clone(),
-                        raw_scores,
-                        truncate,
-                        truncation_direction: truncation_direction.clone(),
-                    }
+                move |batch| ClassifyPayload {
+                    inputs: batch.into_iter().map(|text| [text]).collect(),
+                    model: model.clone(),
+                    raw_scores,
+                    truncate,
+                    truncation_direction: truncation_direction.clone(),
                 },
                 endpoint_path,
                 |_results: &mut Vec<Vec<CoreClassificationResult>>, _start_index| {
@@ -781,139 +975,189 @@ impl PerformanceClientCore {
 
     // Core batch post processing - optimized with JoinSetGuard
     // Cancellation: dropping this future will automatically abort all in-flight requests
-    pub async fn process_batch_post_requests(
+    pub async fn process_batch_post_requests<T>(
         &self,
         url_path: String,
-        payloads_json: Vec<serde_json::Value>,
+        payloads_json: Vec<T>,
         preference: &RequestProcessingPreference,
         method: crate::http::HttpMethod,
-    ) -> Result<(Vec<(rmpv::Value, HeaderMap, Duration)>, Duration), ClientError> {
-        let start_time = std::time::Instant::now();
+    ) -> Result<(Vec<(rmpv::Value, HeaderMap, Duration)>, Duration), ClientError>
+    where
+        T: Into<crate::http_client::BatchPayload> + Send + 'static,
+    {
+        self.process_batch_post_requests_with(url_path, payloads_json, preference, method, false)
+            .await
+    }
+
+    /// Like `process_batch_post_requests`. With `raw_response`, each response body is
+    /// returned undecoded as `rmpv::Value::Binary` and the server is asked for JSON only.
+    pub async fn process_batch_post_requests_with<T>(
+        &self,
+        url_path: String,
+        payloads_json: Vec<T>,
+        preference: &RequestProcessingPreference,
+        method: crate::http::HttpMethod,
+        raw_response: bool,
+    ) -> Result<(Vec<(rmpv::Value, HeaderMap, Duration)>, Duration), ClientError>
+    where
+        T: Into<crate::http_client::BatchPayload> + Send + 'static,
+    {
+        let start_time = Instant::now();
+        let mut results = Vec::with_capacity(payloads_json.len());
+        let mut completed = self.start_batch_post(
+            url_path,
+            payloads_json,
+            preference,
+            method,
+            raw_response,
+            start_time,
+        )?;
+        while let Some(item) = completed.next().await {
+            results.push(item?);
+        }
+        results.sort_by_key(|item| item.index);
+        let results = results
+            .into_iter()
+            .map(|item| (item.data, item.response_headers, item.duration))
+            .collect();
+        Ok((results, start_time.elapsed()))
+    }
+
+    /// Start a batch POST on the current Tokio runtime and yield each response as it completes.
+    /// The first error ends the stream and aborts pending requests. Dropping the stream
+    /// aborts this batch without cancelling a token shared with other batches.
+    pub fn process_batch_post_as_completed<T>(
+        &self,
+        url_path: String,
+        payloads_json: Vec<T>,
+        preference: &RequestProcessingPreference,
+        method: HttpMethod,
+        raw_response: bool,
+    ) -> Result<BatchPostStream, ClientError>
+    where
+        T: Into<BatchPayload> + Send + 'static,
+    {
+        self.start_batch_post(
+            url_path,
+            payloads_json,
+            preference,
+            method,
+            raw_response,
+            Instant::now(),
+        )
+    }
+
+    fn start_batch_post<T>(
+        &self,
+        url_path: String,
+        payloads_json: Vec<T>,
+        preference: &RequestProcessingPreference,
+        method: HttpMethod,
+        raw_response: bool,
+        start_time: Instant,
+    ) -> Result<BatchPostStream, ClientError>
+    where
+        T: Into<BatchPayload> + Send + 'static,
+    {
         let total_payloads = payloads_json.len();
 
         // Create and validate config from preference
         let config = preference
-            .pair_with_request_validate_and_convert(
+            .pair_with_credential_validate_and_convert(
                 self.base_url.to_string(),
                 total_payloads,
-                self.api_key.clone(),
+                self.credential(),
             )?
             .with_endpoint_router(Arc::clone(&self.endpoint_router));
         let mut config = self.maybe_pin_initial_endpoint(config);
-        let mut span = start_call_span(&mut config, "perfclient.batch_post")?;
+        let span = start_call_span(&mut config, "perfclient.batch_post")?;
 
         let total_timeout = config.total_timeout_duration();
         let request_timeout_duration = config.timeout_duration();
+        let request_suffix = normalize_request_suffix(&url_path);
         let semaphore = Arc::new(Semaphore::new(config.max_concurrent_requests));
 
-        // JoinSetGuard automatically aborts all tasks and sets cancel_token on drop
-        let mut join_set: JoinSetGuard<
-            Result<(usize, rmpv::Value, HeaderMap, Duration), ClientError>,
-        > = JoinSetGuard::with_cancel_token(config.cancel_token.clone());
-        let mut indexed_results: Vec<(usize, rmpv::Value, HeaderMap, Duration)> =
-            Vec::with_capacity(total_payloads);
+        // Dropping the guard aborts this batch's remaining tasks.
+        let mut join_set = JoinSetGuard::with_cancel_token(config.cancel_token.clone());
 
         for (index, payload_item_json) in payloads_json.into_iter().enumerate() {
             // Clone config for this iteration
             let config_clone = config.clone();
             let client_wrapper = self.client_wrapper.clone();
-            // Per-call key: the preference override if set, otherwise the client key.
-            let api_key = config_clone.api_key_primary.clone();
-            let request_suffix = normalize_request_suffix(&url_path);
+            let request_suffix = request_suffix.clone();
             let semaphore: Arc<Semaphore> = Arc::clone(&semaphore);
-            let individual_request_timeout = request_timeout_duration;
 
             // Generate individual request ID for this batch
             let request_customer_id = config.create_request_customer_id(index);
 
             join_set.spawn(async move {
-                let _permit = semaphore
-                    .acquire_owned()
-                    .await
-                    .map_err(|e| ClientError::Network(format!("Semaphore closed: {}", e)))?;
-                let client = client_wrapper.get_client();
-                let request_time_start = std::time::Instant::now();
+                let request = async {
+                    let _permit = semaphore
+                        .acquire_owned()
+                        .await
+                        .map_err(|e| ClientError::Network(format!("Semaphore closed: {}", e)))?;
+                    let client = client_wrapper.get_client();
+                    let request_time_start = std::time::Instant::now();
 
-                let result_tuple = send_http_request_with_headers(
-                    &client,
-                    request_suffix,
-                    payload_item_json,
-                    api_key,
-                    individual_request_timeout,
-                    &config_clone,
-                    request_customer_id,
-                    method,
-                )
-                .await;
-
-                let request_time_elapsed = request_time_start.elapsed();
-
-                result_tuple.map(|(response_json_value, headers_map)| {
-                    (
-                        index,
-                        response_json_value,
-                        headers_map,
-                        request_time_elapsed,
+                    let result_tuple = send_http_request_with_headers(
+                        &client,
+                        request_suffix,
+                        payload_item_json.into(),
+                        request_timeout_duration,
+                        &config_clone,
+                        request_customer_id,
+                        method,
+                        raw_response,
                     )
-                })
+                    .await;
+
+                    let request_time_elapsed = request_time_start.elapsed();
+
+                    result_tuple.map(|(data, response_headers)| BatchPostItem {
+                        index,
+                        data,
+                        response_headers,
+                        duration: request_time_elapsed,
+                    })
+                };
+                let Some(duration) = total_timeout else {
+                    return request.await;
+                };
+                let timeout_error = || {
+                    ClientError::LocalTimeout(
+                        format!(
+                            "Total operation timed out after {:.2}s",
+                            duration.as_secs_f64()
+                        ),
+                        Some(config_clone.customer_request_id.to_string()),
+                    )
+                };
+                // Enforce the batch deadline even while the stream is between polls.
+                let remaining = duration.saturating_sub(start_time.elapsed());
+                if remaining.is_zero() {
+                    return Err(timeout_error());
+                }
+                tokio::time::timeout(remaining, request)
+                    .await
+                    .map_err(|_| timeout_error())?
             });
         }
 
-        // Process results as they complete, racing against total timeout if specified
-        loop {
-            let task_result = if let Some(timeout_duration) = total_timeout {
-                let remaining = timeout_duration.saturating_sub(start_time.elapsed());
-                if remaining.is_zero() {
-                    return Err(ClientError::LocalTimeout(
-                        format!(
-                            "Total operation timed out after {:.2}s",
-                            timeout_duration.as_secs_f64()
-                        ),
-                        None,
-                    ));
-                }
-                match tokio::time::timeout(remaining, join_set.join_next()).await {
-                    Ok(Some(result)) => result,
-                    Ok(None) => break,
-                    Err(_) => {
-                        return Err(ClientError::LocalTimeout(
-                            format!(
-                                "Total operation timed out after {:.2}s",
-                                timeout_duration.as_secs_f64()
-                            ),
-                            Some(config.customer_request_id.to_string()),
-                        ));
+        Ok(
+            stream::unfold(Some((join_set, span, total_payloads)), |state| async move {
+                let (mut requests, mut span, remaining) = state?;
+                match process_joinset_outcome(requests.join_next().await?) {
+                    Err(error) => Some((Err(error), None)),
+                    Ok(item) if remaining == 1 => {
+                        if let Some(span) = &mut span {
+                            span.set_status(Status::Ok);
+                        }
+                        Some((Ok(item), None))
                     }
+                    Ok(item) => Some((Ok(item), Some((requests, span, remaining - 1)))),
                 }
-            } else {
-                match join_set.join_next().await {
-                    Some(result) => result,
-                    None => break,
-                }
-            };
-
-            match process_joinset_outcome(task_result) {
-                Ok(indexed_data) => {
-                    indexed_results.push(indexed_data);
-                }
-                Err(e) => {
-                    // JoinSetGuard::drop will abort remaining tasks automatically
-                    return Err(e);
-                }
-            }
-        }
-
-        indexed_results.sort_by_key(|&(original_index, _, _, _)| original_index);
-
-        let final_results: Vec<(rmpv::Value, HeaderMap, Duration)> = indexed_results
-            .into_iter()
-            .map(|(_, val, headers, dur)| (val, headers, dur))
-            .collect();
-
-        let total_time = start_time.elapsed();
-        if let Some(span) = &mut span {
-            span.set_status(Status::Ok);
-        }
-        Ok((final_results, total_time))
+            })
+            .boxed(),
+        )
     }
 }

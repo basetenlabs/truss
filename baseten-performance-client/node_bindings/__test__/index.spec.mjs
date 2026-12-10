@@ -104,17 +104,29 @@ test('HttpClientWrapper from one client can be used in another', (t) => {
 })
 
 // Runs run(client) against a local server and returns each request's headers.
-async function recordRequestHeaders(t, run) {
+// Bearer tokens in rejectedTokens get the 401 Baseten answers a refused token with.
+async function recordRequestHeaders(t, run, {credentials, rejectedTokens = []} = {}) {
   const seen = []
   const server = createServer((req, res) => {
     seen.push(req.headers)
     req.resume()
+    if (rejectedTokens.includes(req.headers.authorization.replace(/^Bearer /, ''))) {
+      res.statusCode = 401
+      res.setHeader('WWW-Authenticate', 'Bearer realm="baseten", error="invalid_token"')
+      res.end()
+      return
+    }
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ok: true}))
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.teardown(() => server.close())
-  await run(new PerformanceClient(`http://127.0.0.1:${server.address().port}`, 'test-key'))
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  await run(
+    credentials
+      ? new PerformanceClient(baseUrl, undefined, 1, undefined, undefined, undefined, credentials)
+      : new PerformanceClient(baseUrl, 'test-key'),
+  )
   return seen
 }
 
@@ -151,4 +163,195 @@ test('sendBatchKey sends the call request ID as the batch key on every request',
     t.true(headers['x-baseten-customer-request-id'].startsWith(`${key}-`))
   }
   t.is(seen[3]['x-baseten-batch-key'], undefined)
+})
+
+test('batchPostAsCompleted yields results before earlier requests finish', async (t) => {
+  let releaseSlow
+  const slowReleased = new Promise((resolve) => { releaseSlow = resolve })
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const { id } = JSON.parse(Buffer.concat(chunks))
+    if (id === 0) await slowReleased
+    res.writeHead(200, { 'content-type': 'application/json', 'x-result': String(id) })
+    res.end(JSON.stringify({ id }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const client = new PerformanceClient(`http://127.0.0.1:${server.address().port}`, 'test-key')
+  let stream
+  try {
+    stream = client.batchPostAsCompleted('/echo', [{ id: 0 }, { id: 1 }])
+    const first = await stream.next()
+    t.false(first.done)
+    t.is(first.value.index, 1)
+    t.deepEqual(first.value.data, { id: 1 })
+    t.is(first.value.responseHeaders['x-result'], '1')
+    t.true(first.value.duration >= 0)
+    releaseSlow()
+    const rest = []
+    for await (const response of stream) rest.push(response.index)
+    t.deepEqual(rest, [0])
+  } finally {
+    releaseSlow()
+    await stream?.return()
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('breaking batchPostAsCompleted aborts pending requests', async (t) => {
+  t.timeout(5000)
+  let startSlow
+  let disconnectSlow
+  const slowStarted = new Promise((resolve) => { startSlow = resolve })
+  const slowDisconnected = new Promise((resolve) => { disconnectSlow = resolve })
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const { id } = JSON.parse(Buffer.concat(chunks))
+    if (id === 0) {
+      res.on('close', disconnectSlow)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.flushHeaders()
+      startSlow()
+    } else {
+      await slowStarted
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id }))
+    }
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const client = new PerformanceClient(`http://127.0.0.1:${server.address().port}`, 'test-key')
+    const stream = client.batchPostAsCompleted('/echo', [{ id: 0 }, { id: 1 }])
+    for await (const item of stream) {
+      t.is(item.index, 1)
+      break
+    }
+    await slowDisconnected
+    t.true((await stream.next()).done)
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+// Shaped like Credentials from @basetenlabs/client.
+function credentialsFrom(accessToken) {
+  return {accessToken}
+}
+
+test('credentials supply the bearer token of every request', async (t) => {
+  let calls = 0
+  const options = []
+  const seen = await recordRequestHeaders(
+    t,
+    async (client) => {
+      const maxConcurrentRequests = 1
+      const preference = new RequestProcessingPreference(maxConcurrentRequests)
+      await client.batchPost('/echo', [{}, {}, {}], preference)
+    },
+    {
+      credentials: credentialsFrom(async (opts) => {
+        options.push(opts)
+        return {token: `token-${++calls}`, expiresAt: new Date()}
+      }),
+    },
+  )
+  t.deepEqual(seen.map((headers) => headers.authorization).sort(), [
+    'Bearer token-1',
+    'Bearer token-2',
+    'Bearer token-3',
+  ])
+  t.deepEqual(options, [{}, {}, {}])
+})
+
+test('a refused token is passed to the next call, not retried', async (t) => {
+  const tokens = ['stale', 'fresh']
+  const options = []
+  const seen = await recordRequestHeaders(
+    t,
+    async (client) => {
+      const maxRetries = 0
+      const preference = new RequestProcessingPreference(...Array(9).fill(undefined), maxRetries)
+      t.is(preference.maxRetries, 0)
+      await t.throwsAsync(client.batchPost('/echo', [{}], preference), {message: /401/})
+      await client.batchPost('/echo', [{}])
+    },
+    {
+      credentials: credentialsFrom(async (opts) => {
+        options.push(opts)
+        return {token: tokens.shift()}
+      }),
+      rejectedTokens: ['stale'],
+    },
+  )
+  t.deepEqual(
+    seen.map((headers) => headers.authorization),
+    ['Bearer stale', 'Bearer fresh'],
+  )
+  t.deepEqual(options, [{}, {refusedToken: 'stale'}])
+})
+
+test('credentials failures fail the call without sending it', async (t) => {
+  for (const [accessToken, message] of [
+    [() => { throw new Error('identity provider unavailable') }, /threw: Error: identity provider unavailable/],
+    [async () => { throw new Error('identity provider unavailable') }, /rejected: Error: identity provider unavailable/],
+    [async () => 'bare-token', /must resolve to \{ token: string \}, got undefined/],
+    // String() throws for these, so the message falls back instead of crashing Node.js.
+    [() => { throw Object.create(null) }, /threw: \[object Object\]/],
+    [async () => { throw Object.create(null) }, /rejected: \[object Object\]/],
+  ]) {
+    const seen = await recordRequestHeaders(
+      t,
+      async (client) => {
+        await t.throwsAsync(client.batchPost('/echo', [{}]), {message})
+      },
+      {credentials: credentialsFrom(accessToken)},
+    )
+    t.deepEqual(seen, [])
+  }
+})
+
+test('credentials are validated when the client is created', (t) => {
+  t.throws(
+    () => new PerformanceClient('http://127.0.0.1:1', 'key', 1, undefined, undefined, undefined, credentialsFrom(async () => ({token: 't'}))),
+    {message: /either apiKey or credentials/},
+  )
+  t.throws(
+    () => new PerformanceClient('http://127.0.0.1:1', undefined, 1, undefined, undefined, undefined, {}),
+    {message: /accessToken\(options\) method/},
+  )
+})
+
+test('requestBodyFormat opts into MessagePack without changing the response format', async (t) => {
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      contentType: req.headers['content-type'],
+      accept: req.headers.accept,
+      body: Buffer.concat(chunks).toString('hex'),
+    }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const client = new PerformanceClient(`http://127.0.0.1:${server.address().port}`, 'test-key')
+    const preference = new RequestProcessingPreference()
+    t.is(preference.requestBodyFormat, 'json')
+    preference.requestBodyFormat = 'msgpack'
+    const { data } = await client.batchPost('/echo', [{ x: 1 }], preference)
+    t.deepEqual(data, [{
+      contentType: 'application/msgpack',
+      accept: 'application/json, application/msgpack',
+      body: '81a17801',
+    }])
+    t.throws(() => { preference.requestBodyFormat = 'yaml' }, { message: /unsupported request body format/ })
+    preference.requestBodyFormat = null
+    t.is(preference.requestBodyFormat, 'json')
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  }
 })

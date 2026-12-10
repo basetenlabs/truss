@@ -240,6 +240,8 @@ class RequestProcessingPreference:
         cancel_token: Optional CancellationToken for cancelling operations.
         extra_headers: Optional dictionary of custom headers to include with all requests.
         send_batch_key: If True, send the call's request ID as x-baseten-batch-key on every request (default: False).
+        compression: Optional request-body compression; None, "zstd", or "br"/"brotli" (default: None).
+        request_body_format: Outgoing body format, "json" (default) or "msgpack".
 
     Example:
         >>> # Use all defaults
@@ -291,6 +293,8 @@ class RequestProcessingPreference:
         non_retryable_status_codes: typing.Optional[typing.Set[builtins.int]] = None,
         trace_context: TraceContext | None = None,
         send_batch_key: typing.Optional[bool] = None,
+        compression: typing.Optional[builtins.str] = None,
+        request_body_format: typing.Optional[builtins.str] = None,
     ) -> None:
         """
         Initialize a RequestProcessingPreference with optional parameters.
@@ -314,6 +318,9 @@ class RequestProcessingPreference:
             send_batch_key: If True, send the call's request ID as x-baseten-batch-key on every request,
                 so a deployment running active-active across clusters serves the whole call from one
                 cluster (default: False). Cannot be combined with x-baseten-batch-key in extra_headers.
+            compression: Optional request-body compression. Supported: None, "zstd"
+                (Content-Encoding: zstd), or "br"/"brotli" (Content-Encoding: br). Default: None.
+            request_body_format: Outgoing body format, "json" (default) or "msgpack".
         """
 
     # Property definitions with type hints
@@ -334,7 +341,12 @@ class RequestProcessingPreference:
     non_retryable_status_codes: typing.Set[builtins.int]
     trace_context: TraceContext | None
     send_batch_key: builtins.bool
+    compression: typing.Optional[builtins.str]
 
+    @property
+    def request_body_format(self) -> builtins.str: ...
+    @request_body_format.setter
+    def request_body_format(self, value: typing.Optional[builtins.str]) -> None: ...
     @classmethod
     def default(cls) -> "RequestProcessingPreference":
         """
@@ -387,6 +399,19 @@ class CancellationToken:
             True if the token has been cancelled, False otherwise.
         """
         ...
+
+class BatchPostItem:
+    """One completed request. Duration is measured in seconds."""
+
+    index: builtins.int
+    data: typing.Any
+    response_headers: builtins.dict[builtins.str, builtins.str]
+    duration: builtins.float
+
+class AsyncBatchPostIterator:
+    def __aiter__(self) -> AsyncBatchPostIterator: ...
+    async def __anext__(self) -> BatchPostItem: ...
+    async def aclose(self) -> None: ...
 
 class BatchPostResponse:
     """
@@ -530,7 +555,9 @@ class PerformanceClient:
     def __init__(
         self,
         base_url: builtins.str,
-        api_key: typing.Optional[builtins.str] = None,
+        api_key: typing.Optional[
+            typing.Union[builtins.str, typing.Callable[[], builtins.str]]
+        ] = None,
         http_version: builtins.int = 1,
         client_wrapper: typing.Optional[HttpClientWrapper] = None,
         proxy: typing.Optional[builtins.str] = None,
@@ -541,7 +568,9 @@ class PerformanceClient:
 
         Args:
             base_url: The base URL of the API.
-            api_key: The API key. If not provided, environment variables will be checked.
+            api_key: A bearer string or a synchronous zero-argument callable returning one.
+                Each client caches callable results for 15 seconds. An override bypasses
+                the callable. If omitted, the client reads the key from the environment.
             http_version: Defaults to 1 for HTTP/1.1. If set to 2, uses HTTP/2.
                 Under high concurrency, HTTP/1.1 delivers better performance and is the better default choice.
             client_wrapper: Optional HttpClientWrapper instance to reuse connection pooling
@@ -577,7 +606,7 @@ class PerformanceClient:
     @property
     def api_key(self) -> builtins.str:
         """
-        Returns the configured API key.
+        Returns the configured API key. Raises ValueError for a client created with a callable `api_key`.
 
         Example:
             >>> print(client.api_key)
@@ -720,6 +749,7 @@ class PerformanceClient:
         ] = None,
         preference: typing.Optional[RequestProcessingPreference] = None,
         method: typing.Optional[builtins.str] = None,
+        raw_bytes: builtins.bool = False,
     ) -> BatchPostResponse:
         """
         Sends a list of generic JSON payloads to a specified URL path concurrently.
@@ -731,9 +761,14 @@ class PerformanceClient:
             url_path: The specific API path to send requests to (e.g., "/v1/custom_endpoint").
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
+                      A bytes item is already encoded in request_body_format: UTF-8 JSON by default,
+                      or packed MessagePack in msgpack mode. Its contents are sent unchanged.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".
+            raw_bytes: If True, each item of `data` is the undecoded response body as `bytes`,
+                       and the server is asked for JSON only. Skips the conversion to Python
+                       objects that runs while holding the GIL. Defaults to False.
 
         Returns:
             A BatchPostResponse object containing the list of responses,
@@ -887,6 +922,21 @@ class PerformanceClient:
         requests: builtins.list[builtins.dict[builtins.str, typing.Any]],
         preference: RequestProcessingPreference | None = None,
     ) -> BatchPostResponse: ...
+    def async_batch_post_as_completed(
+        self,
+        url_path: builtins.str,
+        payloads: builtins.list[typing.Any],
+        preference: typing.Optional[RequestProcessingPreference] = None,
+        method: typing.Optional[builtins.str] = None,
+        raw_bytes: builtins.bool = False,
+    ) -> AsyncBatchPostIterator:
+        """Yield one response per request in completion order.
+
+        Byte payloads must already be encoded in the selected request body format.
+        Each result carries the input index. Await aclose() to stop outstanding
+        requests when leaving the iteration early.
+        """
+
     async def async_batch_post(
         self,
         url_path: builtins.str,
@@ -896,6 +946,7 @@ class PerformanceClient:
         ] = None,
         preference: typing.Optional[RequestProcessingPreference] = None,
         method: typing.Optional[builtins.str] = None,
+        raw_bytes: builtins.bool = False,
     ) -> BatchPostResponse:
         """
         Asynchronously sends a list of generic JSON payloads to a specified URL path concurrently.
@@ -904,9 +955,14 @@ class PerformanceClient:
             url_path: The specific API path to send requests to (e.g., "/v1/custom_endpoint").
             payloads: A list of Python objects that are JSON-serializable.
                       Each object will be the body of the request (ignored for GET requests).
+                      A bytes item is already encoded in request_body_format: UTF-8 JSON by default,
+                      or packed MessagePack in msgpack mode. Its contents are sent unchanged.
             custom_headers: Optional dictionary of custom HTTP headers to include in each request.
             preference: Optional RequestProcessingPreference for configuration. If not provided, defaults will be used.
             method: Optional HTTP method to use. Defaults to "POST". Supported methods: "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS".
+            raw_bytes: If True, each item of `data` is the undecoded response body as `bytes`,
+                       and the server is asked for JSON only. Skips the conversion to Python
+                       objects that runs while holding the GIL. Defaults to False.
 
         Returns:
             An awaitable BatchPostResponse object.

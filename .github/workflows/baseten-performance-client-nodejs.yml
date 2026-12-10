@@ -29,12 +29,6 @@ on:
         default: "none"
         type: choice
         options: ["release", "next", "none"]
-      auth_mode:
-        description: "Auth mode (oidc recommended; token fallback uses secrets.NPM_TOKEN)"
-        required: false
-        default: "oidc"
-        type: choice
-        options: ["oidc", "token"]
 jobs:
   build:
     strategy:
@@ -59,6 +53,7 @@ jobs:
           - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
             docker: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-alpine
+            build_node: node:20-alpine
             build: yarn build --target x86_64-unknown-linux-musl
           - host: macos-latest
             target: aarch64-apple-darwin
@@ -78,7 +73,7 @@ jobs:
             build: yarn build --target armv7-unknown-linux-gnueabihf
           - host: ubuntu-latest
             target: armv7-unknown-linux-musleabihf
-            build: yarn build --target armv7-unknown-linux-musleabihf
+            build: yarn build --cross-compile --target armv7-unknown-linux-musleabihf
           - host: ubuntu-latest
             target: aarch64-linux-android
             build: yarn build --target aarch64-linux-android
@@ -105,22 +100,22 @@ jobs:
     name: stable - ${{ matrix.settings.target }} - node@20
     runs-on: ${{ matrix.settings.host }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Setup node
-        uses: actions/setup-node@v4
+        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         if: ${{ !matrix.settings.docker }}
         with:
           node-version: 20
           cache: yarn
           cache-dependency-path: baseten-performance-client/node_bindings/yarn.lock
       - name: Install
-        uses: dtolnay/rust-toolchain@stable
+        uses: chainguard-actions/dtolnay-rust-toolchain@7b7b95556805186e9eb5b44efdafea3a47dbaa56 # v1
         if: ${{ !matrix.settings.docker }}
         with:
           toolchain: stable
           targets: ${{ matrix.settings.target }}
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: chainguard-actions/actions-cache@1a492a110f951652a0d2d3327bc20ee36867788e # v4
         with:
           path: |
             ~/.cargo/registry/index/
@@ -129,7 +124,7 @@ jobs:
             .cargo-cache
             target/
           key: ${{ matrix.settings.target }}-cargo-${{ matrix.settings.host }}
-      - uses: goto-bus-stop/setup-zig@v2
+      - uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
         if: ${{ matrix.settings.target == 'armv7-unknown-linux-gnueabihf' || matrix.settings.target == 'armv7-unknown-linux-musleabihf' }}
         with:
           version: 0.13.0
@@ -144,7 +139,7 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Setup node x86
-        uses: actions/setup-node@v4
+        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         if: matrix.settings.target == 'i686-pc-windows-msvc'
         with:
           node-version: 20
@@ -154,13 +149,20 @@ jobs:
       - name: Build in docker
         if: ${{ matrix.settings.docker }}
         run: |
+          # Keep the target sysroot while running the binding generator on supported Node.
+          docker build -t performance-client-builder - <<'DOCKERFILE'
+          FROM ${{ matrix.settings.build_node || 'node:20-bullseye-slim' }} AS node
+          FROM ${{ matrix.settings.docker }}
+          COPY --from=node /usr/local/bin/node /opt/build-node/node
+          ENV PATH=/opt/build-node:${PATH}
+          DOCKERFILE
           docker run --rm --user 0:0 \
             -v ${{ github.workspace }}/.cargo-cache/git/db:/usr/local/cargo/git/db \
             -v ${{ github.workspace }}/.cargo/registry/cache:/usr/local/cargo/registry/cache \
             -v ${{ github.workspace }}/.cargo/registry/index:/usr/local/cargo/registry/index \
             -v ${{ github.workspace }}:/build \
             -w /build/baseten-performance-client/node_bindings \
-            ${{ matrix.settings.docker }} \
+            performance-client-builder \
             bash -c '
               set -euo pipefail
               if command -v apk &> /dev/null; then
@@ -203,12 +205,15 @@ jobs:
         run: ${{ matrix.settings.build }}
         if: ${{ !matrix.settings.docker }}
         shell: bash
+      - name: Verify generated Node loader and declarations
+        if: matrix.settings.target == 'aarch64-apple-darwin'
+        run: git diff --exit-code -- index.js index.d.ts
       - name: List build output
         run: |
           find . -name "*.node" -type f
         shell: bash
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
         with:
           name: bindings-${{ matrix.settings.target }}
           path: |
@@ -221,10 +226,10 @@ jobs:
     if: false # we currently do not compile this
     name: Build FreeBSD
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Build
         id: build
-        uses: cross-platform-actions/action@v0.24.0
+        uses: cross-platform-actions/action@b2e15da1e667187766fff4945d20b98ac7055576 # v0.24.0
         env:
           DEBUG: napi:*
           RUSTUP_IO_THREADS: 1
@@ -263,7 +268,7 @@ jobs:
           find . -name "*.node" -type f
         shell: bash
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
         with:
           name: bindings-freebsd
           path: |
@@ -279,7 +284,7 @@ jobs:
       fail-fast: false
       matrix:
         settings:
-          - host: macos-latest
+          - host: macos-15-intel
             target: x86_64-apple-darwin
           - host: windows-latest
             target: x86_64-pc-windows-msvc
@@ -288,9 +293,9 @@ jobs:
           - '20'
     runs-on: ${{ matrix.settings.host }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Setup node
-        uses: actions/setup-node@v4
+        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         with:
           node-version: ${{ matrix.node }}
           cache: yarn
@@ -299,7 +304,7 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-${{ matrix.settings.target }}
           path: baseten-performance-client/node_bindings
@@ -324,9 +329,9 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Setup node
-        uses: actions/setup-node@v4
+        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         with:
           node-version: ${{ matrix.node }}
           cache: yarn
@@ -334,7 +339,7 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-x86_64-unknown-linux-gnu
           path: baseten-performance-client/node_bindings
@@ -355,9 +360,9 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Setup node
-        uses: actions/setup-node@v4
+        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         with:
           node-version: ${{ matrix.node }}
           cache: yarn
@@ -367,7 +372,7 @@ jobs:
           yarn config set supportedArchitectures.libc "musl"
           yarn install
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-x86_64-unknown-linux-musl
           path: baseten-performance-client/node_bindings
@@ -389,9 +394,9 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-aarch64-unknown-linux-gnu
           path: baseten-performance-client/node_bindings
@@ -404,7 +409,7 @@ jobs:
           yarn config set supportedArchitectures.libc "glibc"
           yarn install
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: chainguard-actions/docker-setup-qemu-action@d40f3f46f039b23a2d9d13c16b9aee07ad52e5b2 # v3
         with:
           platforms: arm64
       - run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
@@ -421,9 +426,9 @@ jobs:
       - build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-aarch64-unknown-linux-musl
           path: baseten-performance-client/node_bindings
@@ -436,7 +441,7 @@ jobs:
           yarn config set supportedArchitectures.libc "musl"
           yarn install
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: chainguard-actions/docker-setup-qemu-action@d40f3f46f039b23a2d9d13c16b9aee07ad52e5b2 # v3
         with:
           platforms: arm64
       - run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
@@ -459,9 +464,9 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-armv7-unknown-linux-gnueabihf
           path: baseten-performance-client/node_bindings
@@ -473,7 +478,7 @@ jobs:
           yarn config set supportedArchitectures.cpu "arm"
           yarn install
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: chainguard-actions/docker-setup-qemu-action@d40f3f46f039b23a2d9d13c16b9aee07ad52e5b2 # v3
         with:
           platforms: arm
       - run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
@@ -490,9 +495,9 @@ jobs:
       - build
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
       - name: Setup node
-        uses: actions/setup-node@v4
+        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         with:
           node-version: 20
           cache: yarn
@@ -500,12 +505,12 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Download macOS x64 artifact
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-x86_64-apple-darwin
           path: baseten-performance-client/node_bindings
       - name: Download macOS arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           name: bindings-aarch64-apple-darwin
           path: baseten-performance-client/node_bindings
@@ -524,16 +529,21 @@ jobs:
           find . -name "*.node" -type f
         shell: bash
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
         with:
           name: bindings-universal-apple-darwin
           path: '**/*darwin-universal.node'
           if-no-files-found: error
+  # Publishes with npm trusted publishing (OIDC) and provenance. Only a manual
+  # dispatch from main publishes, and only from the npm-publish environment,
+  # which allows deployments from main alone; the npm trusted publisher is
+  # bound to that environment. This job holds id-token: write, so it installs
+  # no dependencies and runs no package scripts.
   publish:
     name: Publish
     runs-on: ubuntu-latest
-    # Publish from manual dispatch OR tags (if you enable tag publishing later)
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_type != 'none'
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write
@@ -544,32 +554,32 @@ jobs:
       - universal-macOS
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup node
-        uses: actions/setup-node@v4
+        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
         with:
-          node-version: 20
-          registry-url: "https://registry.npmjs.org"
-          cache: yarn
-          cache-dependency-path: baseten-performance-client/node_bindings/yarn.lock
+          node-version: 24
 
-      # Trusted publishing requires npm CLI 11.5.1+ (per npm docs)
-      - name: Upgrade npm (required for OIDC trusted publishing)
-        run: npm i -g npm@^11.5.1
-
-      - name: Install dependencies
-        run: yarn install
+      # Trusted publishing needs npm 11.5.1 or later, which Node 24 ships.
+      - name: Check the npm version
+        run: |
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number)
+            if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
+              throw new Error(`npm ${process.argv[1]} is too old for trusted publishing`)
+            }
+          ' "$(npm --version)"
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
         with:
           path: baseten-performance-client/node_bindings/artifacts
 
       - name: Prepare npm packages
-        run: |
-          yarn artifacts
-          node scripts/prepare_npm_release.mjs
+        run: node scripts/prepare_npm_release.mjs --collect-artifacts
 
       - name: Validate optional dependencies
         run: |
@@ -601,20 +611,14 @@ jobs:
         run: ls -R ./npm
         shell: bash
 
-      # ---------- Option A: OIDC Trusted Publishing (recommended) ----------
-      - name: Publish (OIDC)
-        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.auth_mode == 'oidc' }}
+      - name: Publish
+        env:
+          PUBLISH_TYPE: ${{ inputs.publish_type }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            PUBLISH_TYPE="${{ github.event.inputs.publish_type }}"
-          else
-            PUBLISH_TYPE="release"
-          fi
-
           case "$PUBLISH_TYPE" in
             release) TAG="latest" ;;
             next) TAG="next" ;;
-            *) echo "Not a release, skipping publish"; exit 0 ;;
+            *) echo "::error::Unknown publish type $PUBLISH_TYPE"; exit 1 ;;
           esac
 
           VERSION=$(node -p "require('./package.json').version")
@@ -640,39 +644,3 @@ jobs:
 
           # then publish the root package
           npm publish --ignore-scripts --provenance --tag "$TAG" --access public
-
-      # ---------- Option B: Token fallback (uses secrets.NPM_TOKEN) ----------
-      - name: Publish (token)
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.auth_mode == 'token' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          PUBLISH_TYPE="${{ github.event.inputs.publish_type }}"
-
-          case "$PUBLISH_TYPE" in
-            release) TAG="latest" ;;
-            next) TAG="next" ;;
-            *) echo "Not a release, skipping publish"; exit 0 ;;
-          esac
-
-          VERSION=$(node -p "require('./package.json').version")
-          node -p "[...Object.keys(require('./package.json').optionalDependencies), require('./package.json').name].join('\\n')" |
-            while read -r package; do
-              PUBLISHED_VERSIONS=$(npm view "$package" versions --json)
-              if PUBLISHED_VERSIONS="$PUBLISHED_VERSIONS" VERSION="$VERSION" node -e '
-                const versions = JSON.parse(process.env.PUBLISHED_VERSIONS)
-                process.exit(versions.includes(process.env.VERSION) ? 0 : 1)
-              '; then
-                echo "$package@$VERSION already exists; refusing a partial release"
-                exit 1
-              fi
-            done
-
-          for dir in npm/*; do
-            binary=$(node -p "require('./$dir/package.json').main")
-            if [ -f "$dir/$binary" ]; then
-              (cd "$dir" && npm publish --ignore-scripts --tag "$TAG" --access public)
-            fi
-          done
-
-          npm publish --ignore-scripts --tag "$TAG" --access public

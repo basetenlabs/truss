@@ -35,6 +35,36 @@ advanced_client = PerformanceClient(
     client_wrapper=http_wrapper  # Share connection pool
 )
 ```
+### Short-lived tokens
+
+In Python, pass `api_key` as a string or a synchronous zero-argument callable that returns
+a nonempty bearer token string. Each client caches successful lookups for 15 seconds. Use a separate client per identity.
+Cache hits skip Python and do not extend the expiry. On a miss the provider runs
+on the calling thread. Concurrent misses can invoke it more than once. Every request,
+retry, and hedge in that batch uses the same token. With async methods, a refresh can delay
+the caller before it receives the awaitable or iterator. Provider exceptions propagate to the caller.
+
+A per-call `primary_api_key_override` skips
+the provider. Endpoint pool health checks use each endpoint’s own key.
+
+To migrate from `credentials=credentials`, wrap the SDK lookup as shown below. The SDK
+handles token caching and expiry. A 401 surfaces to the caller. Python no longer passes a
+refused token back to the SDK, so a cached token rejected before expiry can fail again.
+
+```python
+from baseten.client import AccessTokenOptions, WorkloadIdentityCredentials
+from baseten_performance_client import PerformanceClient
+
+credentials = WorkloadIdentityCredentials(
+    trust_rule_id="my-trust-rule-id",
+    identity_token_file="/var/run/secrets/tokens/baseten",
+)
+client = PerformanceClient(
+    base_url="https://model-yqv4yjjq.api.baseten.co/environments/production/sync",
+    api_key=lambda: credentials.access_token(AccessTokenOptions()).token,
+)
+```
+
 ### Embeddings
 #### Synchronous Embedding
 
@@ -125,6 +155,15 @@ Comparison against `pip install openai` for `/v1/embeddings`. Tested with the `.
 
 The batch_post method is generic. It can be used to send POST requests to any URL, not limited to Baseten endpoints. The input and output can be any JSON item.
 
+Requests use JSON by default. For an endpoint that accepts MessagePack, pass
+`RequestProcessingPreference(request_body_format="msgpack")`. The client sets
+`Content-Type: application/msgpack` and handles response negotiation separately.
+In MessagePack mode, pass a Python object for the client to encode, or pass
+already packed bytes such as `msgpack.packb(payload, use_bin_type=True)`. The
+client sends byte payloads as supplied, including MessagePack binary and extension
+values. If you previously passed JSON bytes in this mode, pass the original
+Python object or encode it as MessagePack first.
+
 #### Synchronous Batch POST
 ```python
 from baseten_performance_client import RequestProcessingPreference
@@ -149,6 +188,34 @@ for i, (resp_data, headers, time_taken) in enumerate(zip(response_obj.data, resp
     print(f"  Data: {resp_data}")
     print(f"  Headers: {headers}")
     print(f"  Time taken: {time_taken:.4f}s")
+```
+
+#### Pre-encoded JSON payloads
+
+In the default JSON mode, a payload can also be `bytes` holding UTF-8 JSON. The client sends those bytes unchanged, byte for byte, and skips the Python-to-JSON conversion, which otherwise runs while holding the GIL. Use this for large payloads that you already hold as bytes or encode elsewhere. `bytes` and regular objects can be mixed in one call; invalid JSON raises `ValueError`.
+
+```python
+import orjson
+
+response_obj = client.batch_post(
+    url_path="/v1/embeddings",
+    payloads=[orjson.dumps(payload1), payload2],
+)
+```
+
+#### Raw response bytes
+
+With `raw_bytes=True`, each item of `response_obj.data` is the response body as `bytes` instead of a Python object. The client asks the server for JSON only and skips the conversion to Python objects, which otherwise runs while holding the GIL. Use this for large responses that you parse selectively.
+
+```python
+import orjson
+
+response_obj = client.batch_post(
+    url_path="/v1/embeddings",
+    payloads=[orjson.dumps(payload1), payload2],
+    raw_bytes=True,
+)
+first = orjson.loads(response_obj.data[0])
 ```
 
 #### Asynchronous Batch POST

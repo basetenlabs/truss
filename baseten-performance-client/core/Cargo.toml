@@ -1,6 +1,6 @@
 [package]
 name = "baseten_performance_client_core"
-version = "0.1.18"
+version = "0.1.24"
 edition = "2021"
 description = "High performance HTTP client for Baseten.co and other APIs"
 license = "MIT"
@@ -19,6 +19,7 @@ async-trait = "0.1"
 bytes = "1"
 http = "1"
 tokio = { workspace = true }
+tokio-util = "0.7"
 reqwest = { workspace = true }
 openssl = { version = "0.10.75", features = ["vendored"], optional = true }
 # Keep the G3 distrust floor in the manifest for downstream Rust consumers too.
@@ -27,6 +28,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true }
+zstd = "0.13"
+brotli = "9"
 futures = { workspace = true }
 once_cell = { workspace = true }
 rand = { workspace = true }

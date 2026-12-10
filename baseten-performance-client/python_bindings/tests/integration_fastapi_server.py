@@ -348,6 +348,7 @@ def run_client():
             stall_for_seconds=stall_for_seconds,
             internal_server_error_no_stall=internal_server_error_no_stall,
         )
+        abandoned = False
         try:
             preference = RequestProcessingPreference(
                 batch_size=1,
@@ -363,11 +364,18 @@ def run_client():
             )
         except requests.exceptions.Timeout as e:
             if must_timeout:
+                # The client gave up while the server's stalled handlers are still
+                # running; they only record the disconnect after their stall ends.
+                abandoned = True
                 print(f"Expected timeout occurred: {e}")
                 return
             else:
                 raise RuntimeError(f"Unexpected timeout: {e}")
         finally:
+            if abandoned:
+                # Drain this scenario's stalled handlers so their late
+                # `cancelled_requests` increments land before we reset the counters.
+                time.sleep(stall_for_seconds + 0.5)
             reset_message = client.batch_post("/reset", [{}]).data[0]
         assert not must_timeout, (
             "Expected a timeout but the request completed successfully"
@@ -492,10 +500,14 @@ def run_client():
         # Wait for thread to complete
         request_thread.join(timeout=10.0)
 
+        # The server only checks `is_disconnected()` after each stalled request's
+        # sleep finishes, so give the in-flight handlers time to observe the drop.
+        time.sleep(3.5)
+
         # Check cancellation results
         reset_message = client.batch_post("/reset", [{}]).data[0]
-        assert reset_message["cancelled_requests"] > 8, (
-            f"Expected some requests to be cancelled, but got {reset_message['cancelled_requests']}"
+        assert reset_message["cancelled_requests"] >= 8, (
+            f"Expected the in-flight requests to be cancelled, but got {reset_message['cancelled_requests']}"
         )
         print("error_holder:", error_holder)
         print(

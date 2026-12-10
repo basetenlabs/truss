@@ -104,6 +104,62 @@ const httpWrapper = new HttpClientWrapper(2); // HTTP/2
 const advancedClient = new PerformanceClient(baseUrlEmbed, apiKey, 2, httpWrapper);
 ```
 
+### Short-lived tokens
+
+In Python, pass `api_key` as a string or a synchronous zero-argument callable that returns
+a nonempty bearer token string. Each client caches successful lookups for 15 seconds. Use a separate client per identity.
+Cache hits skip Python and do not extend the expiry. On a miss the provider runs
+on the calling thread. Concurrent misses can invoke it more than once. Every request,
+retry, and hedge in that batch uses the same token. With async methods, a refresh can delay
+the caller before it receives the awaitable or iterator. Provider exceptions propagate to the caller.
+
+A per-call `primary_api_key_override` skips
+the provider. Endpoint pool health checks use each endpoint’s own key.
+
+To migrate from `credentials=credentials`, wrap the SDK lookup as shown below. The SDK
+handles token caching and expiry. A 401 surfaces to the caller. Python no longer passes a
+refused token back to the SDK, so a cached token rejected before expiry can fail again.
+
+```python
+from baseten.client import AccessTokenOptions, WorkloadIdentityCredentials
+from baseten_performance_client import PerformanceClient
+
+credentials = WorkloadIdentityCredentials(
+    trust_rule_id="my-trust-rule-id",
+    identity_token_file="/var/run/secrets/tokens/baseten",
+)
+client = PerformanceClient(
+    base_url="https://model-yqv4yjjq.api.baseten.co/environments/production/sync",
+    api_key=lambda: credentials.access_token(AccessTokenOptions()).token,
+)
+```
+
+Node.js calls `credentials.accessToken(options)` before each HTTP attempt. If Baseten
+rejects a token, the next lookup receives it in `options.refusedToken`.
+
+Node.js (`credentials` is the seventh constructor argument):
+
+```javascript
+const { WorkloadIdentityCredentials } = require('@basetenlabs/client');
+const { PerformanceClient } = require('@basetenlabs/performance-client');
+
+const client = new PerformanceClient(
+  "https://model-yqv4yjjq.api.baseten.co/environments/production/sync",
+  undefined, // apiKey
+  undefined, // httpVersion
+  undefined, // clientWrapper
+  undefined, // proxy
+  undefined, // endpointPool
+  new WorkloadIdentityCredentials({
+    identityTokenFile: "/var/run/secrets/tokens/baseten",
+    trustRuleId: "my-trust-rule-id",
+  }),
+);
+```
+
+Rust: implement the `TokenProvider` trait and create the client with
+`PerformanceClientCore::new_with_token_provider`.
+
 ### EndpointPool
 
 `EndpointPool` lets a `PerformanceClient` route requests across reusable `Endpoint` objects.

@@ -1,6 +1,11 @@
+import io
 import json
+import os
+import stat
 import sys
+import tarfile
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import click
@@ -165,6 +170,79 @@ def test_exits_after_max_consecutive_failures():
                         stop_event,
                     )
     mock_exit.assert_called_once_with(1)
+
+
+def test_failed_token_exchange_counts_as_failure():
+    """A failed access token exchange must not end the keepalive thread."""
+    from truss.remote.baseten.oauth import WorkloadIdentityError
+
+    stop_event = threading.Event()
+
+    def failing_header_provider():
+        raise WorkloadIdentityError("exchange failed")
+
+    with patch("truss.cli.utils.common.requests_lib.get") as mock_get:
+        with patch("truss.cli.utils.common.console"):
+            with patch(
+                "truss.cli.utils.common.os._exit",
+                side_effect=lambda code: stop_event.set(),
+            ) as mock_exit:
+                with patch.object(stop_event, "wait", side_effect=lambda timeout: None):
+                    common.keepalive_loop(
+                        "http://fake", failing_header_provider, stop_event
+                    )
+    mock_exit.assert_called_once_with(1)
+    mock_get.assert_not_called()
+
+
+def test_failed_oauth_refresh_still_ends_the_keepalive_thread():
+    """Only workload identity failures count; an OAuth refresh error propagates."""
+    from truss.remote.baseten.oauth import OAuthError
+
+    stop_event = threading.Event()
+
+    def failing_header_provider():
+        raise OAuthError("refresh failed")
+
+    with patch("truss.cli.utils.common.console"):
+        with patch(
+            "truss.cli.utils.common.os._exit",
+            side_effect=AssertionError("the OAuth error was counted as a failure"),
+        ):
+            with patch.object(stop_event, "wait", side_effect=lambda timeout: None):
+                with pytest.raises(OAuthError, match="refresh failed"):
+                    common.keepalive_loop(
+                        "http://fake", failing_header_provider, stop_event
+                    )
+
+
+def test_wake_lets_a_failed_oauth_refresh_propagate():
+    from truss.remote.baseten.oauth import OAuthError
+
+    remote = MagicMock()
+    remote.fetch_auth_header.side_effect = OAuthError("refresh failed")
+    with patch("truss.cli.utils.common.requests_lib.post") as mock_post:
+        with pytest.raises(OAuthError, match="refresh failed"):
+            common.wait_for_development_model_ready(
+                "http://fake", "model", "version", remote, MagicMock()
+            )
+    mock_post.assert_not_called()
+    remote.api.get_deployment.assert_not_called()
+
+
+def test_wake_is_best_effort_on_a_failed_token_exchange():
+    from truss.remote.baseten.oauth import WorkloadIdentityError
+
+    remote = MagicMock()
+    remote.fetch_auth_header.side_effect = WorkloadIdentityError("exchange failed")
+    remote.api.get_deployment.return_value = {"status": "ACTIVE"}
+    with patch("truss.cli.utils.common.requests_lib.post") as mock_post:
+        with patch("truss.cli.utils.common.time.sleep"):
+            common.wait_for_development_model_ready(
+                "http://fake", "model", "version", remote, MagicMock()
+            )
+    mock_post.assert_not_called()
+    remote.api.get_deployment.assert_called_once_with("model", "version")
 
 
 def test_request_exception_counts_as_failure():
@@ -376,6 +454,33 @@ def test_watch_sends_wake_request():
         headers={"Authorization": "Api-Key test_key"},
         timeout=10,
     )
+
+
+def test_watch_resends_wake_once_when_baseten_refuses_the_token():
+    resolved_model, versions, dev_version, mock_tr, remote_provider = (
+        _make_watch_mocks()
+    )
+    refused = Mock(
+        status_code=401,
+        headers={"WWW-Authenticate": 'Bearer realm="baseten", error="invalid_token"'},
+    )
+
+    with _patch_watch_common(
+        remote_provider, mock_tr, resolved_model, versions, dev_version
+    ):
+        with patch("truss.cli.utils.common.requests_lib") as mock_requests:
+            mock_requests.post.side_effect = [refused, refused, refused]
+            mock_requests.RequestException = requests.RequestException
+            with patch("truss.cli.utils.common.start_keepalive"):
+                with patch.object(
+                    remote_provider, "sync_truss_to_dev_version_with_model"
+                ):
+                    CliRunner().invoke(
+                        truss_cli, ["watch", "/tmp/fake", "--remote", "baseten"]
+                    )
+
+    # One resend, not a loop.
+    assert mock_requests.post.call_count == 2
 
 
 def test_watch_no_sleep_starts_keepalive_thread():
@@ -1271,6 +1376,7 @@ def test_push_watch_no_sleep_starts_keepalive(
         "https://model.api.baseten.co",
         remote.fetch_auth_header,
         ping_path="v1/models/model",
+        on_response=remote.note_auth_response,
     )
     mock_start_watch.assert_called_once()
 
@@ -1701,6 +1807,46 @@ def test_download_allows_existing_empty_dir(tmp_path):
     assert "Extracted to" in result.output
 
 
+def _invoke_download_with_tar(out: Path, members: dict[str, bytes]):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    buf.seek(0)
+    mock_remote = MagicMock()
+    mock_remote.api.get_deployment_download_url.return_value = (
+        "https://presigned.example.com"
+    )
+    mock_response = MagicMock()
+    mock_response.raw = buf
+    mock_response.__enter__.return_value = mock_response
+    with (
+        patch("truss.cli.cli.RemoteFactory.create", return_value=mock_remote),
+        patch("truss.cli.remote_cli.inquire_remote_name", return_value="remote1"),
+        patch("truss.cli.cli.requests.get", return_value=mock_response),
+    ):
+        return _invoke_download(
+            ["--model-id", "m", "--deployment-id", "d", "--out-dir", str(out)]
+        )
+
+
+def test_download_extracts_out_dir(tmp_path):
+    out = tmp_path / "model"
+    result = _invoke_download_with_tar(out, {"model/model.py": b"hello"})
+    assert result.exit_code == 0, result.output
+    assert (out / "model" / "model.py").read_bytes() == b"hello"
+
+
+def test_download_out_dir_rejects_path_traversal(tmp_path):
+    out = tmp_path / "model"
+    result = _invoke_download_with_tar(out, {"../escape.txt": b"x"})
+    assert result.exit_code != 0
+    assert "OutsideDestinationError" in result.output
+    assert not (tmp_path / "escape.txt").exists()
+
+
 def _invoke_model_config(args):
     runner = CliRunner()
     return runner.invoke(truss_cli, ["model-config", *args])
@@ -1932,3 +2078,19 @@ class TestExtractRequestData:
     def test_invalid_json_raises(self):
         with pytest.raises(click.UsageError, match="valid json"):
             _extract_request_data(data="{not json}", file=None)
+
+
+def test_configure_writes_owner_only(trussrc, monkeypatch):
+    monkeypatch.setenv("TRUSS_NO_UPDATE_CHECK", "1")
+    monkeypatch.setattr("truss.cli.cli.USER_TRUSSRC_PATH", trussrc)
+    # Existing file left world-readable by an older truss version.
+    trussrc.write_text("[old]\napi_key = old\n")
+    os.chmod(trussrc, 0o644)
+    edited = "[new]\napi_key = new\n"
+    with patch("truss.cli.cli.click.edit", return_value=edited):
+        result = CliRunner().invoke(truss_cli, ["configure"])
+    assert result.exit_code == 0, result.output
+    # Windows has no POSIX permission bits, so only check the mode elsewhere.
+    if sys.platform != "win32":
+        assert stat.S_IMODE(trussrc.stat().st_mode) == 0o600
+    assert trussrc.read_text() == edited

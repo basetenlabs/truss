@@ -4,6 +4,7 @@ from unittest import mock
 import pytest
 
 from truss.base import truss_config
+from truss.base.truss_config import BDNConfig, BDNVolumeMount
 from truss.remote.baseten import custom_types as b10_types
 from truss_train import deployment
 from truss_train.definitions import (
@@ -12,6 +13,7 @@ from truss_train.definitions import (
     Compute,
     Image,
     Runtime,
+    RuntimeOIDC,
     TrainingJob,
     TrainingProject,
     Workspace,
@@ -66,6 +68,13 @@ def test_prepare_push(
         pathlib.Path(__file__).parent,
         TrainingJob(
             image=Image(base_image="hello-world"),
+            bdn=BDNConfig(
+                mounts=[
+                    BDNVolumeMount(
+                        source="bdn:datasets/training-data:prod", path="/data/train"
+                    )
+                ]
+            ),
             compute=compute,
             runtime=Runtime(
                 cache_config=CacheConfig(
@@ -76,6 +85,8 @@ def test_prepare_push(
         truss_user_env=truss_user_env,
     )
     assert len(prepared_job.runtime_artifacts) == 1
+    assert "fetch_mode" not in prepared_job.model_dump()["bdn"]["mounts"][0]
+    assert prepared_job.bdn.mounts[0].source == "bdn:datasets/training-data:prod"
     assert prepared_job.runtime_artifacts[0].s3_key == "test-s3-key"
     assert prepared_job.runtime_artifacts[0].s3_bucket == "test-s3-bucket"
     if compute.accelerator:
@@ -90,6 +101,30 @@ def test_prepare_push(
     assert prepared_job.truss_user_env == truss_user_env
     # ensure that serialization works
     prepared_job.model_dump()
+
+
+@mock.patch("truss.remote.baseten.utils.transfer.multipart_upload_boto3")
+@mock.patch("truss.remote.baseten.api.BasetenApi.get_blob_credentials")
+def test_prepare_push_sends_runtime_oidc(
+    get_blob_credentials_mock, multipart_upload_boto3_mock
+):
+    mock_api = mock.Mock()
+    mock_api.get_blob_credentials.return_value = {
+        "s3_bucket": "test-s3-bucket",
+        "s3_key": "test-s3-key",
+        "creds": {},
+    }
+
+    prepared_job = deployment.prepare_push(
+        mock_api,
+        pathlib.Path(__file__).parent,
+        TrainingJob(
+            image=Image(base_image="hello-world"),
+            runtime=Runtime(oidc=RuntimeOIDC(enabled=True)),
+        ),
+    )
+
+    assert prepared_job.model_dump()["runtime"]["oidc"] == {"enabled": True}
 
 
 class TestGatherTrainingDir:
@@ -444,3 +479,29 @@ class TestSpotOverride:
         project = _project(Compute())
         deployment._apply_cli_overrides(project, spot=False)
         assert project.job.compute.availability_model == AvailabilityModel.STANDARD
+
+
+class TestRuntimeOIDCOverride:
+    """`--runtime-oidc` enables runtime.oidc, taking priority over the config."""
+
+    def test_runtime_oidc_flag_enables_default(self):
+        project = _project(Compute())
+        deployment._apply_cli_overrides(project, runtime_oidc=True)
+        assert project.job.runtime.oidc.enabled
+
+    def test_runtime_oidc_flag_overrides_config_disabled(self):
+        project = _project(Compute())
+        project.job.runtime.oidc = RuntimeOIDC(enabled=False)
+        deployment._apply_cli_overrides(project, runtime_oidc=True)
+        assert project.job.runtime.oidc.enabled
+
+    def test_no_runtime_oidc_flag_preserves_config_enabled(self):
+        project = _project(Compute())
+        project.job.runtime.oidc = RuntimeOIDC(enabled=True)
+        deployment._apply_cli_overrides(project, runtime_oidc=False)
+        assert project.job.runtime.oidc.enabled
+
+    def test_no_runtime_oidc_flag_preserves_default(self):
+        project = _project(Compute())
+        deployment._apply_cli_overrides(project, runtime_oidc=False)
+        assert not project.job.runtime.oidc.enabled

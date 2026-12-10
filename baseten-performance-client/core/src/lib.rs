@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod cancellation;
 pub mod client;
 mod client_spans;
@@ -11,8 +12,9 @@ pub mod split_policy;
 pub mod utils;
 
 // JoinSetGuard is internal only - not reexported
+pub use auth::{Credential, ProvidedToken, TokenProvider};
 pub use cancellation::CancellationToken;
-pub use client::{HttpClientWrapper, PerformanceClientCore};
+pub use client::{BatchPostItem, BatchPostStream, HttpClientWrapper, PerformanceClientCore};
 pub use constants::*;
 pub use endpoint_routing::{
     Endpoint, EndpointConfig, EndpointHealthCheckConfig, EndpointHealthConfig,
@@ -21,7 +23,9 @@ pub use endpoint_routing::{
 };
 pub use errors::ClientError;
 pub use http::*;
-pub use split_policy::{RequestProcessingPreference, TraceContext};
+pub use split_policy::{
+    RequestBodyFormat, RequestCompression, RequestProcessingPreference, TraceContext,
+};
 pub use utils::*;
 
 /// Initialize tracing with default WARN level

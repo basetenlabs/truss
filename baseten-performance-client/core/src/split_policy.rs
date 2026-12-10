@@ -1,3 +1,4 @@
+use crate::auth::Credential;
 use crate::cancellation::CancellationToken;
 use crate::constants::*;
 use crate::customer_request_id::CustomerRequestId;
@@ -8,6 +9,66 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Serialization format for outgoing request bodies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RequestBodyFormat {
+    #[default]
+    Json,
+    MessagePack,
+}
+
+impl RequestBodyFormat {
+    /// Parse a user-provided format name (case-insensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "json" => Some(Self::Json),
+            "msgpack" | "messagepack" => Some(Self::MessagePack),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::MessagePack => "msgpack",
+        }
+    }
+
+    pub(crate) fn content_type(self) -> &'static str {
+        match self {
+            Self::Json => "application/json",
+            Self::MessagePack => "application/msgpack",
+        }
+    }
+}
+
+/// Compression applied to outgoing request bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestCompression {
+    /// zstd compression, sent as `Content-Encoding: zstd`.
+    Zstd,
+    /// Brotli compression, sent as `Content-Encoding: br`.
+    Brotli,
+}
+
+impl RequestCompression {
+    /// Parse a user-provided compression name (case-insensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "zstd" => Some(Self::Zstd),
+            "br" | "brotli" => Some(Self::Brotli),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zstd => "zstd",
+            Self::Brotli => "br",
+        }
+    }
+}
 
 /// Explicit caller-owned W3C parent context.
 #[derive(Debug, Clone)]
@@ -38,6 +99,10 @@ pub struct RequestProcessingPreference {
     pub non_retryable_status_codes: Option<HashSet<u16>>,
     pub trace_context: Option<TraceContext>,
     pub send_batch_key: Option<bool>,
+    /// Compression applied to outgoing request bodies.
+    pub compression: Option<RequestCompression>,
+    /// Request body format. Defaults to JSON.
+    pub request_body_format: Option<RequestBodyFormat>,
 }
 
 impl RequestProcessingPreference {
@@ -68,6 +133,8 @@ impl RequestProcessingPreference {
             non_retryable_status_codes: self.non_retryable_status_codes.clone(),
             trace_context: self.trace_context.clone(),
             send_batch_key: self.send_batch_key.or(Some(false)),
+            compression: self.compression,
+            request_body_format: self.request_body_format,
         }
     }
 }
@@ -162,6 +229,18 @@ impl RequestProcessingPreference {
         self
     }
 
+    /// Builder pattern: compress outgoing request bodies with the given codec.
+    pub fn with_compression(mut self, value: RequestCompression) -> Self {
+        self.compression = Some(value);
+        self
+    }
+
+    /// Select the request body format independently of response negotiation.
+    pub fn with_request_body_format(mut self, value: RequestBodyFormat) -> Self {
+        self.request_body_format = Some(value);
+        self
+    }
+
     /// Builder pattern: set extra headers
     pub fn with_extra_headers(
         mut self,
@@ -187,6 +266,21 @@ impl RequestProcessingPreference {
         api_key: String,
     ) -> Result<RequestProcessingConfig, ClientError> {
         RequestProcessingConfig::new_from_preference(self, base_url, total_requests, api_key)
+    }
+
+    /// Like `pair_with_request_validate_and_convert`, for any credential, including a token provider.
+    pub(crate) fn pair_with_credential_validate_and_convert(
+        &self,
+        base_url: String,
+        total_requests: usize,
+        credential: Credential,
+    ) -> Result<RequestProcessingConfig, ClientError> {
+        RequestProcessingConfig::new_from_preference_with_credential(
+            self,
+            base_url,
+            total_requests,
+            credential,
+        )
     }
 }
 
@@ -235,8 +329,15 @@ pub struct RequestProcessingConfig {
     /// Cancellation token for coordinated shutdown
     pub cancel_token: CancellationToken,
 
-    /// Primary API key to use for requests
+    /// Compression applied to outgoing request bodies.
+    pub compression: Option<RequestCompression>,
+    pub request_body_format: RequestBodyFormat,
+
+    /// Primary API key to use for requests; empty when a token provider supplies the token
     pub api_key_primary: String,
+
+    /// Where primary requests get their bearer token
+    pub(crate) credential: Credential,
 
     /// Extra headers to include with all requests
     pub extra_headers: Option<std::collections::HashMap<String, String>>,
@@ -264,7 +365,7 @@ impl RequestProcessingConfig {
         max_retries: u32,
         initial_backoff_ms: u64,
         total_requests: usize,
-        api_key: &str,
+        credential: &Credential,
     ) -> Result<(), ClientError> {
         // Validate total_requests
         if total_requests == 0 {
@@ -373,8 +474,7 @@ impl RequestProcessingConfig {
             )));
         }
 
-        // Validate API key
-        if api_key.is_empty() {
+        if matches!(credential, Credential::ApiKey(key) if key.is_empty()) {
             return Err(ClientError::InvalidParameter(
                 "API key cannot be empty".to_string(),
             ));
@@ -409,6 +509,22 @@ impl RequestProcessingConfig {
         total_requests: usize,
         api_key: String,
     ) -> Result<Self, ClientError> {
+        Self::new_from_preference_with_credential(
+            preference,
+            base_url,
+            total_requests,
+            Credential::ApiKey(api_key),
+        )
+    }
+
+    /// Like `new_from_preference`, for any credential. A `primary_api_key_override`
+    /// in the preference still takes precedence.
+    fn new_from_preference_with_credential(
+        preference: &RequestProcessingPreference,
+        base_url: String,
+        total_requests: usize,
+        credential: Credential,
+    ) -> Result<Self, ClientError> {
         // Apply defaults to preference
         let pref = preference.with_defaults();
 
@@ -425,11 +541,13 @@ impl RequestProcessingConfig {
         let initial_backoff_ms = pref.initial_backoff_ms.unwrap();
         let non_retryable_status_codes = pref.non_retryable_status_codes.as_ref();
 
-        // Handle API key override
-        let api_key_primary = if let Some(ref key) = pref.primary_api_key_override {
-            key.clone()
-        } else {
-            api_key
+        let credential = match pref.primary_api_key_override {
+            Some(ref key) => Credential::ApiKey(key.clone()),
+            None => credential,
+        };
+        let api_key_primary = match &credential {
+            Credential::ApiKey(key) => key.clone(),
+            Credential::TokenProvider(_) => String::new(),
         };
 
         // Validate parameters
@@ -445,7 +563,7 @@ impl RequestProcessingConfig {
             max_retries,
             initial_backoff_ms,
             total_requests,
-            &api_key_primary,
+            &credential,
         )?;
 
         let non_retryable_status_codes =
@@ -514,6 +632,33 @@ impl RequestProcessingConfig {
             );
         }
 
+        if pref.compression.is_some()
+            && extra_headers.as_ref().is_some_and(|headers| {
+                headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("content-encoding"))
+            })
+        {
+            return Err(ClientError::InvalidParameter(
+                "compression cannot be combined with a Content-Encoding entry in extra_headers"
+                    .into(),
+            ));
+        }
+
+        let request_body_format = pref.request_body_format.unwrap_or_default();
+        if request_body_format == RequestBodyFormat::MessagePack {
+            if let Some(header) = extra_headers.as_ref().and_then(|headers| {
+                headers.keys().find(|key| {
+                    key.eq_ignore_ascii_case("content-type")
+                        || key.eq_ignore_ascii_case("content-length")
+                })
+            }) {
+                return Err(ClientError::InvalidParameter(format!(
+                    "MessagePack request bodies cannot be combined with {header} in extra_headers"
+                )));
+            }
+        }
+
         Ok(RequestProcessingConfig {
             customer_request_id,
             max_concurrent_requests,
@@ -531,7 +676,10 @@ impl RequestProcessingConfig {
             retry_budget_pct,
             hedge_budget_pct,
             cancel_token: pref.cancel_token.unwrap_or_default(),
+            compression: pref.compression,
+            request_body_format,
             api_key_primary,
+            credential,
             extra_headers,
             non_retryable_status_codes,
             endpoint_router: EndpointRouter::single(base_url),
@@ -690,57 +838,41 @@ impl Splittable<String> for Vec<String> {
             SplitPolicy::MaxCharsOrBatchPerRequest {
                 max_chars,
                 max_batch_size,
-            } => {
-                let mut batches = Vec::new();
-                if self.is_empty() {
-                    return batches;
-                }
-
-                let mut current_batch = Vec::new();
-                let mut current_chars = 0;
-
-                for item in self {
-                    let item_chars = Self::char_count(item);
-
-                    // If an item itself is larger than max_chars, it becomes its own batch.
-                    if item_chars > *max_chars {
-                        // First, push the current batch if it's not empty.
-                        if !current_batch.is_empty() {
-                            batches.push(current_batch);
-                            current_batch = Vec::new();
-                            current_chars = 0;
-                        }
-                        // Then, push the large item as its own batch.
-                        batches.push(vec![item.clone()]);
-                        continue;
-                    }
-
-                    // Start a new batch if the current one is full or adding the new item would exceed the char limit.
-                    if !current_batch.is_empty()
-                        && (current_batch.len() >= *max_batch_size
-                            || current_chars + item_chars > *max_chars)
-                    {
-                        batches.push(current_batch);
-                        current_batch = Vec::new();
-                        current_chars = 0;
-                    }
-
-                    current_batch.push(item.clone());
-                    current_chars += item_chars;
-                }
-
-                if !current_batch.is_empty() {
-                    batches.push(current_batch);
-                }
-
-                batches
-            }
+            } => split_texts(self.iter().cloned(), *max_batch_size, Some(*max_chars)),
         }
     }
 
     fn char_count(item: &String) -> usize {
         item.chars().count()
     }
+}
+
+pub(crate) fn split_texts<T: AsRef<str>>(
+    inputs: impl Iterator<Item = T>,
+    max_batch_size: usize,
+    max_chars: Option<usize>,
+) -> Vec<Vec<T>> {
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut batch_chars = 0;
+
+    for input in inputs {
+        let chars = max_chars.map_or(0, |_| input.as_ref().chars().count());
+        if !batch.is_empty()
+            && (batch.len() >= max_batch_size
+                || max_chars.is_some_and(|limit| batch_chars + chars > limit))
+        {
+            batches.push(std::mem::take(&mut batch));
+            batch_chars = 0;
+        }
+        batch.push(input);
+        batch_chars += chars;
+    }
+
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    batches
 }
 
 /// Implementation for CoreOpenAIEmbeddingsResponse
@@ -1195,6 +1327,27 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, ClientError::InvalidParameter(msg) if msg.contains("send_batch_key")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_compression_conflicts_with_explicit_content_encoding() {
+        let pref = RequestProcessingPreference::new()
+            .with_compression(RequestCompression::Zstd)
+            .with_extra_headers(HashMap::from([(
+                "Content-Encoding".to_string(),
+                "gzip".to_string(),
+            )]));
+        let err = pref
+            .pair_with_request_validate_and_convert(
+                "https://example.com".to_string(),
+                1,
+                "test_api_key".to_string(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, ClientError::InvalidParameter(msg) if msg.contains("compression")),
             "got {err:?}"
         );
     }

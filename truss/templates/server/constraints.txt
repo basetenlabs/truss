@@ -11,7 +11,7 @@ cython==3.0.5
 fastapi>=0.114,<0.137.0
 joblib>=1.2.0
 loguru>=0.7.2
-b10-msgpack-numpy==0.4.8
+b10-msgpack-numpy==0.4.8.1
 msgpack>=1.1.0,<2
 numpy>=1.23.5,<3.0
 opentelemetry-api>=1.25.0
@@ -22,7 +22,8 @@ psutil>=5.9.4
 python-json-logger>=2.0.2
 pyyaml>=6.0.0
 requests>=2.31.0
-truss-transfer>=0.0.42,<0.0.47
+truss-transfer>=0.0.45,<0.0.46
 uvicorn>=0.24.0
 uvloop>=0.19.0
 websockets>=10.0
+starlette-native-compression==0.1.6

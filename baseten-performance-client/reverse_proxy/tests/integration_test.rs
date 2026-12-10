@@ -344,6 +344,7 @@ impl IntegrationTest {
 
         // Run test scenarios
         self.scenario_basic_embeddings().await?;
+        self.scenario_ignores_target_host_header().await?;
         self.scenario_large_batch().await?;
         self.scenario_with_preferences().await?;
         self.scenario_error_handling().await?;
@@ -429,6 +430,42 @@ impl IntegrationTest {
         assert_eq!(durations.len(), 1); // Single batch
 
         info!("Basic embeddings test passed");
+        Ok(())
+    }
+
+    /// Test that request-level target headers cannot override configured routing
+    async fn scenario_ignores_target_host_header(&self) -> Result<(), Box<dyn std::error::Error>> {
+        info!("Testing that X-Target-Host is ignored in favor of configured routing");
+
+        self.mock_server.reset_stats().await;
+
+        let proxy_url = format!("http://0.0.0.0:{}/v1/embeddings", self.proxy_port);
+        let response = reqwest::Client::new()
+            .post(&proxy_url)
+            .header("Authorization", "Bearer test_api_key")
+            .header("X-Baseten-Customer-Request-Id", "perfclient-routing-test")
+            .header("X-Target-Host", "http://127.0.0.1:1/unused-target")
+            .json(&json!({
+                "input": ["hello"],
+                "model": "text-embedding-ada-002"
+            }))
+            .send()
+            .await?;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let response_body: Value = response.json().await?;
+        assert_eq!(
+            response_body["data"].as_array().map(|data| data.len()),
+            Some(1)
+        );
+
+        let stats = self.mock_server.get_stats().await;
+        assert!(
+            stats.get("request_count").copied().unwrap_or(0) > 0,
+            "configured mock upstream did not receive the request"
+        );
+
+        info!("Configured routing regression test passed");
         Ok(())
     }
 
@@ -947,6 +984,34 @@ mod tests {
             Err(e) => {
                 eprintln!("❌ Basic embeddings test failed: {}", e);
                 panic!("Basic embeddings test failed");
+            }
+        }
+
+        // server_guard automatically shuts down here
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_ignores_target_host_header() {
+        setup_logging();
+
+        // RAII server setup
+        let server_guard = match TestServerGuard::new().await {
+            Ok(guard) => guard,
+            Err(e) => panic!("Failed to setup test server: {}", e),
+        };
+
+        println!("🔍 Testing configured routing with an unused target header...");
+
+        match server_guard
+            .get_test()
+            .scenario_ignores_target_host_header()
+            .await
+        {
+            Ok(_) => println!("✅ Configured routing regression test passed"),
+            Err(e) => {
+                eprintln!("❌ Configured routing regression test failed: {}", e);
+                panic!("Configured routing regression test failed");
             }
         }
 
