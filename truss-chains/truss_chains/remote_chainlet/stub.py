@@ -1,12 +1,10 @@
 import abc
 import asyncio
 import contextlib
-import importlib
 import json
 import logging
 import threading
 import time
-from types import ModuleType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -31,6 +29,11 @@ from truss_chains import private_types, public_types
 from truss_chains import utils as chains_utils
 from truss_chains.remote_chainlet import utils
 
+try:
+    from compression import zstd
+except ImportError:
+    import zstandard as zstd
+
 if TYPE_CHECKING:
     import aiohttp
 
@@ -42,17 +45,6 @@ _MIN_COMPRESSION_BYTES = 1024
 _RetryPolicyT = TypeVar("_RetryPolicyT", tenacity.AsyncRetrying, tenacity.Retrying)
 InputT = TypeVar("InputT", pydantic.BaseModel, Any)  # Any signifies "JSON".
 OutputModelT = TypeVar("OutputModelT", bound=pydantic.BaseModel)
-
-
-def _load_zstd() -> ModuleType:
-    for name in ("compression.zstd", "backports.zstd", "zstandard"):
-        try:
-            return importlib.import_module(name)
-        except ImportError:
-            continue
-    raise ImportError(
-        "compress_requests=True requires Zstandard. Install zstandard or use Python with compression.zstd."
-    )
 
 
 async def _safe_close(session: "aiohttp.ClientSession", timeout_sec: float) -> None:
@@ -270,9 +262,6 @@ class StubBase(BasetenSession, abc.ABC):
             api_key: A baseten API key to authorize requests.
         """
         super().__init__(service_descriptor, api_key)
-        self._request_zstd = (
-            _load_zstd() if service_descriptor.options.compress_requests else None
-        )
 
     @classmethod
     def from_url(
@@ -328,22 +317,22 @@ class StubBase(BasetenSession, abc.ABC):
             headers["Content-Type"] = "application/json"
             if isinstance(inputs, pydantic.BaseModel):
                 body = inputs.model_dump_json().encode()
-            elif self._request_zstd is None:
+            elif not options.compress_requests:
                 return {"headers": headers, "json": inputs}
             elif for_httpx:
                 body = httpx.Request("POST", self._target_url, json=inputs).content
             else:
                 body = json.dumps(inputs).encode()
 
-        if self._request_zstd is not None and len(body) >= _MIN_COMPRESSION_BYTES:
-            compressed = self._request_zstd.compress(body, level=3)
+        if options.compress_requests and len(body) >= _MIN_COMPRESSION_BYTES:
+            compressed = zstd.compress(body, level=3)
             if len(compressed) < len(body):
                 body = compressed
                 headers["Content-Encoding"] = "zstd"
         return {"headers": headers, "content" if for_httpx else "data": body}
 
     async def _make_async_request_params(self, inputs: InputT) -> Mapping[str, Any]:
-        if self._request_zstd is not None:
+        if self._service_descriptor.options.compress_requests:
             return await asyncio.to_thread(self._make_request_params, inputs)
         return self._make_request_params(inputs)
 

@@ -7,11 +7,11 @@ import threading
 import time
 
 import pytest
+import zstandard
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 import truss_chains as chains
-from truss_chains.remote_chainlet import stub as stub_module
 
 
 @pytest.fixture
@@ -175,19 +175,19 @@ async def test_compressed_rpc(mode, compress_requests, use_binary):
     options = chains.RPCOptions(
         compress_requests=compress_requests, use_binary=use_binary
     )
-    if compress_requests:
-        try:
-            zstd = stub_module._load_zstd()
-        except ImportError as exc:
-            pytest.skip(str(exc))
 
     async def echo(request):
         body = await request.read()
         if compress_requests:
             assert request.headers["Content-Encoding"] == "zstd"
-            body = zstd.decompress(body)
+            body = zstandard.decompress(body)
         else:
             assert "Content-Encoding" not in request.headers
+        if mode == "sync":
+            assert "zstd" in request.headers["Accept-Encoding"].split(", ")
+            return web.Response(
+                body=zstandard.compress(body), headers={"Content-Encoding": "zstd"}
+            )
         return web.Response(
             body=gzip.compress(body), headers={"Content-Encoding": "gzip"}
         )
@@ -217,12 +217,9 @@ async def test_compressed_rpc(mode, compress_requests, use_binary):
 
 @pytest.mark.parametrize("data", [b"x", random.Random(42).randbytes(8192)])
 def test_skip_small_or_incompressible_request(data):
-    try:
-        stub = chains.StubBase.from_url(
-            "http://localhost",
-            "key",
-            chains.RPCOptions(compress_requests=True, use_binary=True),
-        )
-    except ImportError as exc:
-        pytest.skip(str(exc))
+    stub = chains.StubBase.from_url(
+        "http://localhost",
+        "key",
+        chains.RPCOptions(compress_requests=True, use_binary=True),
+    )
     assert "Content-Encoding" not in stub._make_request_params(data)["headers"]
