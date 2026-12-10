@@ -5,7 +5,6 @@ import logging
 import logging.config
 import os
 import signal
-import sys
 from collections.abc import AsyncGenerator, Awaitable, Generator, Iterator
 from http import HTTPStatus
 from pathlib import Path
@@ -48,12 +47,6 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 from starlette_native_compression import CompressionMiddleware
 
-_core_loads: Optional[Callable[[bytes], Any]]
-try:
-    from pydantic_core import from_json as _core_loads
-except ImportError:  # Optional in serving images using Pydantic v1 or older v2.
-    _core_loads = None
-
 PYDANTIC_MAJOR_VERSION = int(pydantic.VERSION.split(".")[0])
 
 # [IMPORTANT] A lot of things depend on this currently, change with extreme care.
@@ -69,19 +62,18 @@ if TYPE_CHECKING:
     from model_wrapper import InputType, OutputType
 
 
-def _load_json_input(body: bytes) -> Any:
-    if _core_loads is not None:
-        # Honor a model's stricter Python integer conversion limit.
-        if hasattr(sys, "get_int_max_str_digits"):
-            limit = sys.get_int_max_str_digits()
-            if 0 < limit < sys.int_info.default_max_str_digits and len(body) > limit:
-                return json.loads(body)
+try:
+    from pydantic_core import from_json
+except ImportError:  # Pydantic v1 serving images can omit Core.
+    _load_json_input: Callable[[bytes], Any] = json.loads
+else:
+
+    def _load_json_input(body: bytes) -> Any:
         try:
-            return _core_loads(body)
+            return from_json(body)
         except ValueError:
-            # json.loads also accepts UTF-16/32 and preserves existing parse errors.
-            pass
-    return json.loads(body)
+            # Preserve legacy encodings and the existing JSONDecodeError details.
+            return json.loads(body)
 
 
 async def parse_body(request: Request) -> bytes:
