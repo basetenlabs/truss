@@ -564,10 +564,10 @@ class TrussServer:
         app.add_exception_handler(Exception, errors.exception_handler)
 
         decompress_requests = os.getenv(
-            "TRUSS_ENABLE_REQUEST_DECOMPRESSION", ""
+            "TRUSS_ENABLE_REQUEST_DECOMPRESSION", "1"
         ).strip().lower() in {"1", "true"}
         compress_responses = os.getenv(
-            "TRUSS_ENABLE_RESPONSE_COMPRESSION", ""
+            "TRUSS_ENABLE_RESPONSE_COMPRESSION", "1"
         ).strip().lower() in {"1", "true"}
         if not self._config.get("live_reload", False) and (
             decompress_requests or compress_responses
