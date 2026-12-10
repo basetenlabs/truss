@@ -20,6 +20,7 @@ from truss.base.truss_config import (
     BDNAccessGrant,
     BDNConfig,
     BDNHotload,
+    BDNUpdatePolicy,
     BDNVolumeMount,
     Build,
     CacheInternal,
@@ -2471,6 +2472,55 @@ weights:
 
 
 class TestTrussConfigVolumeMounts:
+    @pytest.mark.parametrize("verbose", [False, True])
+    @pytest.mark.parametrize("policy", [None, "pinned", "watch"])
+    @pytest.mark.parametrize("source", ["bdn:weights/llama", "bdn:weights/llama:prod"])
+    def test_bdn_mount_update_policy_roundtrip(self, tmp_path, source, policy, verbose):
+        mount = {"source": source, "path": "/models/llama"}
+        if policy is not None:
+            mount["update_policy"] = policy
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump({"bdn": {"mounts": [mount]}}))
+
+        config = TrussConfig.from_yaml(path)
+        config.validate_forbid_extra()
+        assert config.bdn.mounts[0].update_policy == BDNUpdatePolicy(policy or "pinned")
+        config.write_to_yaml_file(path, verbose=verbose)
+        serialized = yaml.safe_load(path.read_text())["bdn"]["mounts"][0]
+        assert serialized.get("update_policy", "pinned") == (policy or "pinned")
+        assert ("update_policy" in serialized) == (policy == "watch")
+        request_mount = config.to_dict()["bdn"]["mounts"][0]
+        assert ("update_policy" in request_mount) == (policy == "watch")
+        if policy == "watch":
+            assert request_mount["update_policy"] == "watch"
+        assert TrussConfig.from_yaml(path).bdn == config.bdn
+
+    @pytest.mark.parametrize("policy", ["auto", "WATCH", "", None, True, {}])
+    def test_bdn_mount_rejects_invalid_update_policy(self, policy):
+        with pytest.raises(pydantic.ValidationError, match="update_policy"):
+            BDNVolumeMount.model_validate(
+                {
+                    "source": "bdn:weights/llama:prod",
+                    "path": "/models/llama",
+                    "update_policy": policy,
+                }
+            )
+
+    @pytest.mark.parametrize("digest", ["abcdef012345", "b3:" + "a" * 64])
+    @pytest.mark.parametrize("policy", ["pinned", "watch"])
+    def test_bdn_mount_digest_update_policy(self, digest, policy):
+        context = (
+            pytest.raises(pydantic.ValidationError, match="requires a tag or head")
+            if policy == "watch"
+            else does_not_raise()
+        )
+        with context:
+            BDNVolumeMount(
+                source=f"bdn:weights/llama@{digest}",
+                path="/models/llama",
+                update_policy=policy,
+            )
+
     @pytest.mark.parametrize("verbose", [False, True])
     @pytest.mark.parametrize(
         "filters",

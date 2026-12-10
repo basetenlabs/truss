@@ -647,6 +647,13 @@ def _normalize_bdn_mount_path(value: str) -> str:
     return str(mount_path)
 
 
+class BDNUpdatePolicy(str, enum.Enum):
+    """Whether a BDN mount stays pinned or follows its tag or head."""
+
+    PINNED = "pinned"
+    WATCH = "watch"
+
+
 class BDNVolumeMount(custom_types.ConfigModel):
     """An existing BDN volume mounted into a model container.
 
@@ -676,6 +683,10 @@ class BDNVolumeMount(custom_types.ConfigModel):
     )
     path: Annotated[str, pydantic.StringConstraints(min_length=1)] = pydantic.Field(
         ..., description="Absolute path where the volume will be mounted at runtime."
+    )
+    update_policy: BDNUpdatePolicy = pydantic.Field(
+        default=BDNUpdatePolicy.PINNED,
+        description="Whether to keep the initially resolved version pinned or watch for updates to the source tag or head. Watching requires a source without a digest.",
     )
 
     include: list[str] = pydantic.Field(
@@ -742,6 +753,22 @@ class BDNVolumeMount(custom_types.ConfigModel):
     @classmethod
     def _validate_path(cls, value: str) -> str:
         return _normalize_bdn_mount_path(value)
+
+    @pydantic.model_validator(mode="after")
+    def _validate_update_policy(self) -> "BDNVolumeMount":
+        if self.update_policy == BDNUpdatePolicy.WATCH and "@" in self.source:
+            raise ValueError(
+                "BDN update_policy 'watch' requires a tag or head source, not a digest"
+            )
+        return self
+
+    @pydantic.model_serializer(mode="wrap")
+    def _serialize_update_policy(self, serializer):
+        data = serializer(self)
+        # Older deployment APIs reject this field; omission already means pinned.
+        if self.update_policy == BDNUpdatePolicy.PINNED:
+            data.pop("update_policy", None)
+        return data
 
 
 class BDNAccessGrant(str, enum.Enum):

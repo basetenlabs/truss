@@ -922,6 +922,33 @@ _BDN_SOURCE = "bdn:weights/llama@b3:" + "a" * 64
                 "hotload": {"enabled": False},
             },
         ),
+        *(
+            (
+                {
+                    "mounts": [
+                        {
+                            "source": "bdn:weights/llama:prod",
+                            "path": "/models/llama",
+                            "update_policy": policy,
+                        }
+                    ]
+                },
+                {
+                    "mounts": [
+                        {
+                            "source": "bdn:weights/llama:prod",
+                            "path": "/models/llama",
+                            "include": [],
+                            "exclude": [],
+                            **({"update_policy": policy} if policy == "watch" else {}),
+                        }
+                    ],
+                    "access": [],
+                    "hotload": {"enabled": False},
+                },
+            )
+            for policy in ("pinned", "watch")
+        ),
         (
             {"hotload": {"enabled": True}},
             {"mounts": [], "access": [], "hotload": {"enabled": True}},
