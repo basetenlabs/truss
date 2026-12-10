@@ -916,7 +916,6 @@ _BDN_SOURCE = "bdn:weights/llama@b3:" + "a" * 64
                         "path": "/models/llama",
                         "include": [],
                         "exclude": [],
-                        "update_policy": "pinned",
                     }
                 ],
                 "access": [],
@@ -939,9 +938,9 @@ _BDN_SOURCE = "bdn:weights/llama@b3:" + "a" * 64
                         {
                             "source": "bdn:weights/llama:prod",
                             "path": "/models/llama",
-                            "update_policy": policy,
                             "include": [],
                             "exclude": [],
+                            **({"update_policy": policy} if policy == "watch" else {}),
                         }
                     ],
                     "access": [],

@@ -2488,6 +2488,11 @@ class TestTrussConfigVolumeMounts:
         config.write_to_yaml_file(path, verbose=verbose)
         serialized = yaml.safe_load(path.read_text())["bdn"]["mounts"][0]
         assert serialized.get("update_policy", "pinned") == (policy or "pinned")
+        assert ("update_policy" in serialized) == (policy == "watch")
+        request_mount = config.to_dict()["bdn"]["mounts"][0]
+        assert ("update_policy" in request_mount) == (policy == "watch")
+        if policy == "watch":
+            assert request_mount["update_policy"] == "watch"
         assert TrussConfig.from_yaml(path).bdn == config.bdn
 
     @pytest.mark.parametrize("policy", ["auto", "WATCH", "", None, True, {}])

@@ -762,6 +762,14 @@ class BDNVolumeMount(custom_types.ConfigModel):
             )
         return self
 
+    @pydantic.model_serializer(mode="wrap")
+    def _serialize_update_policy(self, serializer):
+        data = serializer(self)
+        # Older deployment APIs reject this field; omission already means pinned.
+        if self.update_policy == BDNUpdatePolicy.PINNED:
+            data.pop("update_policy", None)
+        return data
+
 
 class BDNAccessGrant(str, enum.Enum):
     """An operation a deployment may perform in a BDN namespace."""
