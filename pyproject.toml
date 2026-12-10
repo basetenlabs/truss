@@ -33,6 +33,8 @@ dependencies = [
     "tomlkit>=0.13.2",
     "Jinja2>=3.1.2,<4",
     "aiofiles>=24.1.0,<25",
+    "aiohttp>=3.13.1",
+    "backports.zstd; python_version < '3.14'",
     "blake3>=1.0.4,<2",
     "boto3>=1.34.85,<2",
     "certifi>=2026.10.19",
@@ -93,7 +95,6 @@ dev = [
     "types-python-dateutil>=2.9.0.20250822",
 ]
 dev-server = [
-    "aiohttp>3.11.13",
     "fastapi>0.114",
     "flask>=2.3.3,<3",
     "msgpack>=1.0.2",
