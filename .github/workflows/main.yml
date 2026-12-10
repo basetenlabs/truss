@@ -47,6 +47,7 @@ jobs:
     uses: ./.github/workflows/_integration_test_shared.yml
     with:
       run_only_integration: false
+      changed_version: ${{ needs.detect-version-changed.outputs.version_changed == 'true' && needs.detect-version-changed.outputs.new_version || '' }}
 
   report_to_slack:
     runs-on: ubuntu-22.04
