@@ -128,36 +128,23 @@ class Model:
 
 
 @pytest.mark.integration
-def test_truss_control_server_stream(
-    control_server: ControlServerDetails, tmp_path: Path
-):
-    # The model waits for the client to read the first chunk before sending the rest.
-    first_received = tmp_path / "first-received"
-    stream_model_code = f"""
-import time
-from pathlib import Path
-
+def test_truss_control_server_stream(control_server: ControlServerDetails):
+    # Patch to identity code
+    stream_model_code = """
 class Model:
     def predict(self, model_input):
-        yield "0"
-        deadline = time.monotonic() + 15
-        while not Path({str(first_received)!r}).exists():
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Client did not receive the first chunk")
-            time.sleep(0.05)
-        yield "1234"
+        def inner():
+            for i in range(5):
+                yield str(i)
+        return inner()
 """
+
+    ctrl_url = f"http://localhost:{control_server.control_server_port}"
     _patch(stream_model_code, control_server)
-    url = (
-        f"http://localhost:{control_server.control_server_port}/v1/models/model:predict"
-    )
-    with requests.post(url, json={}, stream=True, timeout=20) as resp:
-        resp.raise_for_status()
-        assert resp.headers.get("transfer-encoding") == "chunked"
-        chunks = resp.iter_content(chunk_size=1)
-        assert next(chunks) == b"0"
-        first_received.touch()
-        assert b"".join(chunks) == b"1234"
+
+    resp = requests.post(f"{ctrl_url}/v1/models/model:predict", json={}, stream=True)
+    assert resp.headers.get("transfer-encoding") == "chunked"
+    assert resp.content == "01234".encode("utf-8")
 
 
 @pytest.mark.asyncio

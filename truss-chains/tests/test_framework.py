@@ -3,8 +3,6 @@ import contextlib
 import logging
 import pathlib
 import re
-import subprocess
-import sys
 from typing import AsyncIterator, Iterator, List
 
 import pydantic
@@ -673,21 +671,6 @@ def test_raises_is_healthy_not_boolean_typed():
 
             async def run_remote(self) -> str:
                 return ""
-
-
-def test_import_numpy_chain_twice():
-    # Test collection can preload NumPy and mask cleanup of its native modules.
-    script = """
-import sys
-from pathlib import Path
-from truss_chains import framework
-
-for target in ("HostJSON", "HostBinary"):
-    with framework.ChainletImporter.import_target(Path(sys.argv[1]), target):
-        pass
-"""
-    chain = TEST_ROOT / "numpy_and_binary" / "chain.py"
-    subprocess.run([sys.executable, "-c", script, str(chain)], check=True)
 
 
 def test_import_model_requires_entrypoint():

@@ -1564,14 +1564,19 @@ class _ABCImporter(abc.ABC):
         module_path: pathlib.Path,
     ):
         modules_diff = modules_after - modules_before
-        # NumPy and PyTorch initialize native modules that cannot be loaded twice
-        # in one process. Keep each package and its submodules together.
+        # Apparently torch import leaves some side effects that cannot be reverted
+        # by deleting the modules and would lead to a crash when another import
+        # is attempted. Since torch is a common lib, we make this explicit special
+        # case and just leave those modules.
+        # TODO: this seems still brittle and other modules might cause similar problems.
+        #  it would be good to find a more principled solution.
         modules_to_delete = {
-            name
-            for name in modules_diff
-            if name == module_path.stem
-            or name.partition(".")[0] not in {"numpy", "torch"}
+            s for s in modules_diff if not (s.startswith("torch.") or s == "torch")
         }
+        if torch_modules := modules_diff - modules_to_delete:
+            logging.debug(
+                f"Keeping torch modules after import context: {torch_modules}"
+            )
 
         logging.debug(
             f"Deleting modules when exiting import context: {modules_to_delete}"

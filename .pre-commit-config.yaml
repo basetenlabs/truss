@@ -30,8 +30,7 @@ repos:
         files: \.(py|pyi)$
       - id: mypy
         name: mypy-local
-        # Match the Python target in pyproject.toml and its locked dependency versions.
-        entry: uv run --isolated --locked --python 3.9 mypy
+        entry: uv run mypy
         language: system
         types: [python]
         exclude: ^examples/|^truss/test.+/|model.py$
