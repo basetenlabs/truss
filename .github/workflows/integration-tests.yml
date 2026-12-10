@@ -48,5 +48,6 @@ jobs:
     if: ${{ !failure() && !cancelled() && (needs.build-truss-server-base-images-if-needed.result == 'success' || needs.build-truss-server-base-images-if-needed.result == 'skipped') }}
     uses: ./.github/workflows/_integration_test_shared.yml
     with:
+      changed_version: ${{ needs.detect-version-changed.outputs.version_changed == 'true' && needs.detect-version-changed.outputs.new_version || '' }}
       run_only_integration: ${{ inputs.run_only_integration }}
       store_durations_serially: ${{ inputs.store_durations_serially }}
