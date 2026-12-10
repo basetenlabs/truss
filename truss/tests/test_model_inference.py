@@ -2334,6 +2334,9 @@ def test_server_deps_newest_ceilings():
     # Use every constraint spec as a requirement so pip resolves the newest
     # allowed version of each package, then verify the server boots.
     constraints = _load_constraints()
+    # An older preinstalled FastAPI also satisfies the broad server constraint.
+    # Require the newest supported minor here so this test exercises the upgrade.
+    constraints["fastapi"].specifier &= ">=0.166"
     newest_reqs = [str(req) for req in constraints.values()]
     config = "requirements:\n" + "\n".join(f"  - {r}" for r in newest_reqs)
     with ensure_kill_all(), _temp_truss(_VERSION_CHECK_MODEL, config) as tr:

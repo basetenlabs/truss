@@ -94,7 +94,7 @@ dev = [
 ]
 dev-server = [
     "aiohttp>3.11.13",
-    "fastapi>0.114",
+    "fastapi>0.114,<0.167.0",
     "flask>=2.3.3,<3",
     "msgpack>=1.0.2",
     "b10-msgpack-numpy>=0.4.8.1",
