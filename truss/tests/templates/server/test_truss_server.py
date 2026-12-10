@@ -124,19 +124,38 @@ def _make_connected_request(request_id=None):
 @pytest.mark.parametrize(
     "decode, encode, live_reload",
     [
+        (None, None, False),
         (False, False, False),
-        (True, False, False),
-        (False, True, False),
+        (None, False, False),
+        (False, None, False),
         (True, True, False),
+        (None, None, True),
         (True, True, True),
     ],
-    ids=["off", "request", "response", "both", "live-reload"],
+    ids=[
+        "default",
+        "off",
+        "request-only",
+        "response-only",
+        "both-explicit",
+        "live-reload-default",
+        "live-reload-explicit",
+    ],
 )
 async def test_http_compression(
     app_path, monkeypatch, decode, encode, live_reload, encoding
 ):
-    monkeypatch.setenv("TRUSS_ENABLE_REQUEST_DECOMPRESSION", str(decode))
-    monkeypatch.setenv("TRUSS_ENABLE_RESPONSE_COMPRESSION", str(encode))
+    for flag, enabled in (
+        ("TRUSS_ENABLE_REQUEST_DECOMPRESSION", decode),
+        ("TRUSS_ENABLE_RESPONSE_COMPRESSION", encode),
+    ):
+        if enabled is None:
+            monkeypatch.delenv(flag, raising=False)
+        else:
+            monkeypatch.setenv(flag, str(enabled))
+
+    expect_decoded = decode is not False and not live_reload
+    expect_encoded = encode is not False and not live_reload
     module = importlib.import_module("truss_server")
     monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
     config = yaml.safe_load((app_path / "config.yaml").read_text())
@@ -158,10 +177,10 @@ async def test_http_compression(
             wire_body = b"".join([chunk async for chunk in response.aiter_raw()])
     assert response.status_code == 200
     assert response.headers.get("Content-Encoding") == (
-        encoding if encode and not live_reload else None
+        encoding if expect_encoded else None
     )
-    result = codec.decompress(wire_body) if encode and not live_reload else wire_body
-    assert result == (b"hello" if decode and not live_reload else body)
+    result = codec.decompress(wire_body) if expect_encoded else wire_body
+    assert result == (b"hello" if expect_decoded else body)
 
 
 @pytest.mark.asyncio
