@@ -5,11 +5,12 @@ import logging
 import logging.config
 import os
 import signal
+import sys
 from collections.abc import AsyncGenerator, Awaitable, Generator, Iterator
 from http import HTTPStatus
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 import pydantic
 import uvicorn
@@ -47,6 +48,12 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 from starlette_native_compression import CompressionMiddleware
 
+_core_loads: Optional[Callable[[bytes], Any]]
+try:
+    from pydantic_core import from_json as _core_loads
+except ImportError:  # Optional in serving images using Pydantic v1 or older v2.
+    _core_loads = None
+
 PYDANTIC_MAJOR_VERSION = int(pydantic.VERSION.split(".")[0])
 
 # [IMPORTANT] A lot of things depend on this currently, change with extreme care.
@@ -60,6 +67,21 @@ WS_MAX_MSG_SZ_BYTES = 100 * (1 << 20)
 
 if TYPE_CHECKING:
     from model_wrapper import InputType, OutputType
+
+
+def _load_json_input(body: bytes) -> Any:
+    if _core_loads is not None:
+        # Honor a model's stricter Python integer conversion limit.
+        if hasattr(sys, "get_int_max_str_digits"):
+            limit = sys.get_int_max_str_digits()
+            if 0 < limit < sys.int_info.default_max_str_digits and len(body) > limit:
+                return json.loads(body)
+        try:
+            return _core_loads(body)
+        except ValueError:
+            # json.loads also accepts UTF-16/32 and preserves existing parse errors.
+            pass
+    return json.loads(body)
 
 
 async def parse_body(request: Request) -> bytes:
@@ -204,7 +226,7 @@ class BasetenEndpoints:
             else:
                 try:
                     with tracing.section_as_event(span, "json-deserialize"):
-                        inputs = json.loads(body_raw)
+                        inputs = _load_json_input(body_raw)
                 except json.JSONDecodeError as e:
                     raise errors.InputParsingError(
                         f"Invalid JSON payload: {str(e)}"

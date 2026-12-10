@@ -403,6 +403,26 @@ async def test_execute_request_sets_none_when_no_request_id_header(app_path):
         mock_request_id_context.set.assert_called_once_with(None)
 
 
+@pytest.mark.parametrize("use_core", [True, False])
+def test_untyped_json_input(app_path, monkeypatch, use_core):
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        server = importlib.import_module("truss_server")
+        if use_core:
+            assert server._core_loads is not None
+            core_loads = MagicMock(wraps=server._core_loads)
+            monkeypatch.setattr(server, "_core_loads", core_loads)
+        else:
+            monkeypatch.setattr(server, "_core_loads", None)
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "utf-32"):
+            body = '{"prompt":"音","ids":[1,null,true]}'.encode(encoding)
+            assert server._load_json_input(body) == json.loads(body)
+            if use_core and encoding == "utf-8":
+                core_loads.assert_called_once_with(body)
+        with pytest.raises(json.JSONDecodeError) as exc:
+            server._load_json_input(b'{"ids":]}')
+        assert exc.value.pos == 7
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "content_type",
