@@ -55,6 +55,7 @@ def depends(  # type: ignore[overload-overlap]
     timeout_sec: float = ...,
     use_binary: bool = ...,
     concurrency_limit: int = ...,
+    compress_requests: bool = ...,
 ) -> TrussHandle: ...
 
 
@@ -65,6 +66,7 @@ def depends(
     timeout_sec: float = ...,
     use_binary: bool = ...,
     concurrency_limit: int = ...,
+    compress_requests: bool = ...,
 ) -> framework.ChainletT: ...
 
 
@@ -74,6 +76,7 @@ def depends(
     timeout_sec: float = public_types.DEFAULT_TIMEOUT_SEC,
     use_binary: bool = False,
     concurrency_limit: int = public_types.DEFAULT_CONCURRENCY_LIMIT,
+    compress_requests: bool = False,
 ) -> Union[TrussHandle, framework.ChainletT]:
     """Sets a "symbolic marker" to indicate to the framework that a chainlet is a
     dependency of another chainlet. The return value of ``depends`` is intended to be
@@ -106,6 +109,8 @@ def depends(
           remote chainlet. Excessive requests will be queued and a warning
           will be shown. Try to design your algorithm in a way that spreads requests
           evenly over time so that this the default value can be used.
+        compress_requests: Use Zstandard for requests of at least 1 KiB when it reduces
+          their size. Requires a local encoder and request decompression on the receiver.
 
     Returns:
         A "symbolic marker" to be used as a default argument in a chainlet's
@@ -116,6 +121,7 @@ def depends(
         timeout_sec=timeout_sec,
         use_binary=use_binary,
         concurrency_limit=concurrency_limit,
+        compress_requests=compress_requests,
     )
     # The type error is silenced to because chains framework will at runtime inject
     # a corresponding instance. Nonetheless, we want to use a type annotation here,
