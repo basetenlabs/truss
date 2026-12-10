@@ -1,10 +1,15 @@
 import asyncio
+import gzip
 import logging
+import random
 import re
 import threading
 import time
 
+import pydantic
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 import truss_chains as chains
 
@@ -160,3 +165,69 @@ async def test_no_waiting_logging_async(stub_session, caplog):
     logs = [r.message for r in caplog.records]
 
     assert any("No queueing" in m for m in logs), logs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_binary", [False, True])
+@pytest.mark.parametrize("mode", ["sync", "async", "stream"])
+async def test_request_compression_round_trip(use_binary, mode):
+    seen = []
+
+    async def echo(request):
+        body = await request.read()
+        encoding = request.headers.get("Content-Encoding")
+        seen.append((encoding, request.content_type, len(body)))
+        return web.Response(body=gzip.decompress(body) if encoding else body)
+
+    app = web.Application(handler_args={"auto_decompress": False})
+    app.router.add_post("/predict", echo)
+    async with TestServer(app) as server:
+        stub = chains.StubBase.from_url(
+            str(server.make_url("/predict")),
+            "key",
+            chains.RPCOptions(use_binary=use_binary, compress_requests=True),
+        )
+
+        class Payload(pydantic.BaseModel):
+            text: str
+
+        large = {"text": "héllo" * 1000}
+        for inputs, expected, encoding in [
+            (large, large, "gzip"),
+            (Payload(**large), large, "gzip"),
+            ({"text": "hi"}, {"text": "hi"}, None),
+        ]:
+            if mode == "sync":
+                result = await asyncio.to_thread(stub.predict_sync, inputs)
+            elif mode == "async":
+                result = await stub.predict_async(inputs)
+            else:
+                stream = await stub.predict_async_stream(inputs)
+                result = stub._response_to_json(
+                    b"".join([part async for part in stream])
+                )
+            assert result == expected
+            assert seen[-1][:2] == (
+                encoding,
+                "application/octet-stream" if use_binary else "application/json",
+            )
+            if encoding:
+                assert seen[-1][2] < 1024
+
+        if stub._cached_async_client:
+            await stub._cached_async_client[0].close()
+        if stub._cached_sync_client:
+            stub._cached_sync_client[0].close()
+
+
+def test_request_compression_skips_incompressible_and_defaults_off():
+    for options, inputs in [
+        (
+            chains.RPCOptions(use_binary=True, compress_requests=True),
+            random.Random(42).randbytes(8192),
+        ),
+        (chains.RPCOptions(), {"text": "a" * 8192}),
+    ]:
+        stub = chains.StubBase.from_url("http://example.org/predict", "key", options)
+        params = stub._make_request_params(inputs, for_httpx=True)
+        assert "Content-Encoding" not in params["headers"]
