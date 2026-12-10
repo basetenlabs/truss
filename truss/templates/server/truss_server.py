@@ -551,9 +551,6 @@ class TrussServer:
                 FastAPIRoute(
                     r"/invocations", self._endpoints.invocations, methods=["POST"]
                 ),
-                FastAPIRoute(
-                    r"/hot-reload", self._endpoints.hot_reload, methods=["POST"]
-                ),
             ],
             exception_handlers={
                 exc: errors.exception_handler for exc in errors.HANDLED_EXCEPTIONS
@@ -562,6 +559,14 @@ class TrussServer:
         # Above `exception_handlers` only triggers on exact exception classes.
         # This here is a fallback to add our custom headers in all other cases.
         app.add_exception_handler(Exception, errors.exception_handler)
+
+        # Only the live reload control server calls this.
+        if self._config.get("live_reload", False):
+            app.router.routes.append(
+                FastAPIRoute(
+                    r"/hot-reload", self._endpoints.hot_reload, methods=["POST"]
+                )
+            )
 
         decompress_requests = os.getenv(
             "TRUSS_ENABLE_REQUEST_DECOMPRESSION", "1"

@@ -184,6 +184,33 @@ async def test_http_compression(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("live_reload", [False, True])
+async def test_hot_reload_route_only_with_live_reload(
+    app_path, monkeypatch, live_reload
+):
+    module = importlib.import_module("truss_server")
+    monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    config["live_reload"] = live_reload
+    app = module.TrussServer(8080, config).create_application()
+
+    routes = {getattr(r, "path", None): r for r in app.routes}
+    assert ("/hot-reload" in routes) == live_reload
+    if live_reload:
+        # Same response class as the other built-in routes; the app default needs orjson.
+        assert (
+            routes["/hot-reload"].response_class
+            == routes["/invocations"].response_class
+        )
+    else:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post("/hot-reload")
+        assert response.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_load_failure_shutdown_marks_inference_server_failed(
     app_path, tmp_path, monkeypatch
 ):
