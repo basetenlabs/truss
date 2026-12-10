@@ -144,7 +144,7 @@ jobs:
       - run: uv sync
       - name: Wait for the Truss RC wheel on PyPI
         if: inputs.rc_version != ''
-        timeout-minutes: 10
+        timeout-minutes: 1
         env:
           RC_VERSION: ${{ inputs.rc_version }}
         run: |
