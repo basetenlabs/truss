@@ -1,10 +1,15 @@
 import asyncio
+import gzip
 import logging
+import random
 import re
 import threading
 import time
 
 import pytest
+import zstandard
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 import truss_chains as chains
 
@@ -160,3 +165,61 @@ async def test_no_waiting_logging_async(stub_session, caplog):
     logs = [r.message for r in caplog.records]
 
     assert any("No queueing" in m for m in logs), logs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async", "stream"])
+@pytest.mark.parametrize("compress_requests", [False, True])
+@pytest.mark.parametrize("use_binary", [False, True])
+async def test_compressed_rpc(mode, compress_requests, use_binary):
+    options = chains.RPCOptions(
+        compress_requests=compress_requests, use_binary=use_binary
+    )
+
+    async def echo(request):
+        body = await request.read()
+        if compress_requests:
+            assert request.headers["Content-Encoding"] == "zstd"
+            body = zstandard.decompress(body)
+        else:
+            assert "Content-Encoding" not in request.headers
+        if mode == "sync":
+            assert "zstd" in request.headers["Accept-Encoding"].split(", ")
+            return web.Response(
+                body=zstandard.compress(body), headers={"Content-Encoding": "zstd"}
+            )
+        return web.Response(
+            body=gzip.compress(body), headers={"Content-Encoding": "gzip"}
+        )
+
+    app = web.Application(handler_args={"auto_decompress": False})
+    app.router.add_post("/", echo)
+    async with TestServer(app) as server:
+        stub = chains.StubBase.from_url(str(server.make_url("/")), "key", options)
+        inputs = {"text": "héllo" * 1000}
+        try:
+            if mode == "sync":
+                result = await asyncio.to_thread(stub.predict_sync, inputs)
+            elif mode == "async":
+                result = await stub.predict_async(inputs)
+            else:
+                stream = await stub.predict_async_stream(inputs)
+                result = stub._response_to_json(
+                    b"".join([part async for part in stream])
+                )
+            assert result == inputs
+        finally:
+            if stub._cached_sync_client:
+                stub._cached_sync_client[0].close()
+            if stub._cached_async_client:
+                await stub._cached_async_client[0].close()
+
+
+@pytest.mark.parametrize("data", [b"x", random.Random(42).randbytes(8192)])
+def test_skip_small_or_incompressible_request(data):
+    stub = chains.StubBase.from_url(
+        "http://localhost",
+        "key",
+        chains.RPCOptions(compress_requests=True, use_binary=True),
+    )
+    assert "Content-Encoding" not in stub._make_request_params(data)["headers"]
