@@ -18,6 +18,7 @@ _TRUSS_SERVER_SERVICE_ID = 4
 _BASETEN_UNEXPECTED_ERROR = 500
 _BASETEN_DOWNSTREAM_ERROR_CODE = 600
 _BASETEN_CLIENT_ERROR_CODE = 700
+_BASETEN_ERROR_FORMAT_HEADER = "X-BASETEN-ERROR-FORMAT"
 
 MODEL_ERROR_MESSAGE = "Internal Server Error (in model/chainlet)."
 WEBSOCKET_SERVER_ERROR_CODE = 1011
@@ -66,18 +67,25 @@ def _make_baseten_error_headers(error_code: int) -> Mapping[str, str]:
 
 
 def add_error_headers_to_user_response(response: starlette.responses.Response) -> None:
+    # Only errors serialized by Truss carry the envelope marker.
+    del response.headers[_BASETEN_ERROR_FORMAT_HEADER]
     response.headers.update(_make_baseten_error_headers(_BASETEN_CLIENT_ERROR_CODE))
 
 
 def _make_baseten_response(
-    http_status: int, info: Union[str, Exception], baseten_error_code: int
+    http_status: int,
+    info: Union[str, Exception, dict[str, str]],
+    baseten_error_code: int,
+    *,
+    headers: Optional[Mapping[str, str]] = None,
 ) -> fastapi.Response:
     msg = str(info) if isinstance(info, Exception) else info
-    return JSONResponse(
-        status_code=http_status,
-        content={"error": msg},
-        headers=_make_baseten_error_headers(baseten_error_code),
+    response = JSONResponse(
+        status_code=http_status, content={"error": msg}, headers=headers
     )
+    response.headers.update(_make_baseten_error_headers(baseten_error_code))
+    response.headers[_BASETEN_ERROR_FORMAT_HEADER] = "json-envelope-v1"
+    return response
 
 
 async def exception_handler(_: fastapi.Request, exc: Exception) -> fastapi.Response:
@@ -115,13 +123,11 @@ async def exception_handler(_: fastapi.Request, exc: Exception) -> fastapi.Respo
             exc.status_code, exc.detail, _BASETEN_DOWNSTREAM_ERROR_CODE
         )
     if isinstance(exc, starlette.exceptions.HTTPException):
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={"error": {"detail": exc.detail}},
-            headers={
-                **(exc.headers or {}),
-                **_make_baseten_error_headers(_BASETEN_CLIENT_ERROR_CODE),
-            },
+        return _make_baseten_response(
+            exc.status_code,
+            {"detail": exc.detail},
+            _BASETEN_CLIENT_ERROR_CODE,
+            headers=exc.headers,
         )
     # Fallback case.
     return _make_baseten_response(

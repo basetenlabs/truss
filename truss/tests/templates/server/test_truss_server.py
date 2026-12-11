@@ -401,9 +401,22 @@ async def test_execute_request_sets_request_id_in_context(app_path):
 
 
 @pytest.mark.anyio
-async def test_model_owned_error_response_keeps_its_body(app_path):
-    body = b'{"detail": "model error"}'
-    user_response = Response(body, status_code=400, media_type="application/json")
+@pytest.mark.parametrize(
+    "body, media_type",
+    [
+        (b'{"detail": "model error"}', "application/json"),
+        (b"model error", "text/plain"),
+    ],
+)
+async def test_model_owned_error_response_keeps_its_body_without_marker(
+    app_path, body, media_type
+):
+    user_response = Response(
+        body,
+        status_code=400,
+        media_type=media_type,
+        headers={"X-BASETEN-ERROR-FORMAT": "json-envelope-v1"},
+    )
 
     async def predict(inputs, request):
         return user_response
@@ -418,6 +431,7 @@ async def test_model_owned_error_response_keeps_its_body(app_path):
     assert response is user_response
     assert response.body == body
     assert response.headers["x-baseten-error-source"] == "04"
+    assert "x-baseten-error-format" not in response.headers
 
 
 @pytest.mark.anyio
@@ -442,6 +456,7 @@ async def test_router_errors_have_error_key(
     assert response.status_code == status
     assert response.json() == {"error": {"detail": detail}}
     assert response.headers["x-baseten-error-source"] == "04"
+    assert response.headers["x-baseten-error-format"] == "json-envelope-v1"
     if status == 405:
         assert response.headers["allow"] == "POST"
 
