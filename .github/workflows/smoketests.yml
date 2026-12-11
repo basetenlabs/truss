@@ -3,6 +3,13 @@ name: Truss CLI E2E tests
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: "Smoke test suite to run"
+        type: choice
+        options:
+          - chains
+          - error-envelope
+        default: chains
       truss_version:
         description: "The version of Truss to test"
         required: false
@@ -11,6 +18,9 @@ on:
         required: false
         default: false
         type: boolean
+      error_envelope_deployment:
+        description: "Optional existing staging deployment ID for the error-envelope suite"
+        required: false
 jobs:
   test-chains:
     runs-on: ubuntu-22.04
@@ -24,6 +34,7 @@ jobs:
       - name: Install
         run: uv sync
       - name: Install Truss
+        if: inputs.suite != 'error-envelope'
         run: |
           python -m venv truss_env
           TRUSS_VERSION=${{ github.event.inputs.truss_version || 'latest' }}
@@ -36,11 +47,19 @@ jobs:
           fi
       - name: Run tests
         env:
+          BASETEN_API_KEY_STAGING: ${{ secrets.BASETEN_API_KEY_STAGING }}
+          LEAVE_DEPLOYMENTS: ${{ inputs.leave_deployments }}
+          SMOKETEST_SUITE: ${{ inputs.suite }}
+          SMOKETEST_TRUSS_VERSION: ${{ inputs.truss_version }}
+          SMOKETEST_ERROR_ENVELOPE_DEPLOYMENT: ${{ inputs.error_envelope_deployment }}
           TRUSS_ENV_PATH: ${{ github.workspace }}/truss_env
         run: |
-          BASETEN_API_KEY_STAGING="${{ secrets.BASETEN_API_KEY_STAGING }}" \
-          LEAVE_DEPLOYMENTS="${{ github.event.inputs.leave_deployments }}" \
-          uv run pytest smoketests \
+          test_path=smoketests/test_chains.py
+          if [ "$SMOKETEST_SUITE" = "error-envelope" ]; then
+            : "${SMOKETEST_TRUSS_VERSION:?Set truss_version to the published Truss build to test}"
+            test_path=smoketests/test_error_envelope.py
+          fi
+          uv run pytest "$test_path" \
           --durations=0 \
           --junitxml=report.xml \
           -s --log-cli-level=INFO
