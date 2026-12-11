@@ -579,6 +579,7 @@ class TrussServer:
         ):
             app.add_middleware(
                 CompressionMiddleware,
+                response_encodings=("zstd",),
                 decompress_requests=decompress_requests,
                 compress_responses=compress_responses,
                 max_compressed_size=100 * 1024 * 1024,
