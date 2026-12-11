@@ -18,6 +18,9 @@ on:
         required: false
         default: false
         type: boolean
+      error_envelope_deployment:
+        description: "Optional existing staging deployment ID for the error-envelope suite"
+        required: false
 jobs:
   test-chains:
     runs-on: ubuntu-22.04
@@ -48,6 +51,7 @@ jobs:
           LEAVE_DEPLOYMENTS: ${{ inputs.leave_deployments }}
           SMOKETEST_SUITE: ${{ inputs.suite }}
           SMOKETEST_TRUSS_VERSION: ${{ inputs.truss_version }}
+          SMOKETEST_ERROR_ENVELOPE_DEPLOYMENT: ${{ inputs.error_envelope_deployment }}
           TRUSS_ENV_PATH: ${{ github.workspace }}/truss_env
         run: |
           test_path=smoketests/test_chains.py
