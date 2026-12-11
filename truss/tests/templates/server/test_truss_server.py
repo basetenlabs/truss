@@ -1,5 +1,4 @@
 import asyncio
-import gzip
 import importlib
 import json
 import logging
@@ -23,14 +22,9 @@ import yaml
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette_native_compression import _native
 
 from truss.templates.shared import log_config, serialization
-
-_HTTP_CODECS = {"gzip": gzip}
-if sys.version_info >= (3, 14):
-    from compression import zstd
-
-    _HTTP_CODECS["zstd"] = zstd
 
 
 @pytest.fixture
@@ -120,7 +114,7 @@ def _make_connected_request(request_id=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("encoding", _HTTP_CODECS)
+@pytest.mark.parametrize("request_encoding", ["br", "zstd", "gzip"])
 @pytest.mark.parametrize(
     "response_size, require_encoding",
     [(8 * 1024 - 1, False), (8 * 1024, False), (5, True)],
@@ -153,7 +147,7 @@ async def test_http_compression(
     decode,
     encode,
     live_reload,
-    encoding,
+    request_encoding,
     response_size,
     require_encoding,
 ):
@@ -182,10 +176,11 @@ async def test_http_compression(
     async def echo(request: Request):
         return Response((await request.body()).ljust(response_size, b" "))
 
-    codec = _HTTP_CODECS[encoding]
-    body = codec.compress(b"hello")
-    accept = f"{encoding}, identity;q=0" if require_encoding else encoding
-    headers = {"Content-Encoding": encoding, "Accept-Encoding": accept}
+    body = await _native.compress(b"hello", request_encoding, 1)
+    accept = "br, gzip, zstd;q=0.5"
+    if require_encoding:
+        accept += ", identity;q=0"
+    headers = {"Content-Encoding": request_encoding, "Accept-Encoding": accept}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
     ) as client:
@@ -193,11 +188,15 @@ async def test_http_compression(
             wire_body = b"".join([chunk async for chunk in response.aiter_raw()])
     assert response.status_code == 200
     assert response.headers.get("Content-Encoding") == (
-        encoding if expect_encoded else None
+        "zstd" if expect_encoded else None
     )
-    result = codec.decompress(wire_body) if expect_encoded else wire_body
-    expected_body = b"hello" if expect_decoded else body
-    assert result == expected_body.ljust(response_size, b" ")
+    expected_body = (b"hello" if expect_decoded else body).ljust(response_size, b" ")
+    result = (
+        await _native.decompress(wire_body, "zstd", len(expected_body))
+        if expect_encoded
+        else wire_body
+    )
+    assert result == expected_body
 
 
 @pytest.mark.asyncio
