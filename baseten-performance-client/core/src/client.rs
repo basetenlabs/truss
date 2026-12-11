@@ -193,14 +193,10 @@ impl HttpClientWrapper {
 /// # #[tokio::main]
 /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// // Create client with default settings
-/// let client = PerformanceClientCore::new(
-///     "https://api.example.com".to_string(),
-///     Some("your-api-key".to_string()),
-///     2, // HTTP/2
-///     None,
-///     None, // proxy
-///     None, // endpoint pool
-/// )?;
+/// let client = PerformanceClientCore::builder("https://api.example.com".to_string())
+///     .api_key("your-api-key".to_string())
+///     .http_version(2)
+///     .build()?;
 ///
 /// // Configure processing preferences
 /// let preference = RequestProcessingPreference::new()
@@ -246,7 +242,113 @@ pub struct PerformanceClientCore {
     endpoint_router: Arc<EndpointRouter>,
 }
 
+/// Configures a [`PerformanceClientCore`]; start one with [`PerformanceClientCore::builder`].
+pub struct PerformanceClientCoreBuilder {
+    base_url: String,
+    api_key: Option<String>,
+    token_provider: Option<Arc<dyn TokenProvider>>,
+    http_version: u8,
+    client_wrapper: Option<Arc<HttpClientWrapper>>,
+    proxy: Option<String>,
+    endpoint_pool: Option<Arc<EndpointPool>>,
+}
+
+impl PerformanceClientCoreBuilder {
+    /// Authenticates with this API key. Without it or a token provider, the client
+    /// reads `BASETEN_API_KEY`, then `OPENAI_API_KEY`.
+    pub fn api_key(mut self, api_key: String) -> Self {
+        self.api_key = Some(api_key);
+        self
+    }
+
+    /// Authenticates with tokens from `token_provider`, for short-lived credentials
+    /// that must be refreshed while the client is in use.
+    pub fn token_provider(mut self, token_provider: Arc<dyn TokenProvider>) -> Self {
+        self.token_provider = Some(token_provider);
+        self
+    }
+
+    /// 1 for HTTP/1.1 (the default), 2 for HTTP/2.
+    pub fn http_version(mut self, http_version: u8) -> Self {
+        self.http_version = http_version;
+        self
+    }
+
+    /// Shares connection pools with other clients; `http_version` and `proxy` are
+    /// then ignored.
+    pub fn client_wrapper(mut self, client_wrapper: Arc<HttpClientWrapper>) -> Self {
+        self.client_wrapper = Some(client_wrapper);
+        self
+    }
+
+    pub fn proxy(mut self, proxy: String) -> Self {
+        self.proxy = Some(proxy);
+        self
+    }
+
+    pub fn endpoint_pool(mut self, endpoint_pool: Arc<EndpointPool>) -> Self {
+        self.endpoint_pool = Some(endpoint_pool);
+        self
+    }
+
+    pub fn build(self) -> Result<PerformanceClientCore, ClientError> {
+        let api_key = match (self.api_key, &self.token_provider) {
+            (Some(_), Some(_)) => {
+                return Err(ClientError::InvalidParameter(
+                    "pass either an API key or a token provider, not both".to_string(),
+                ));
+            }
+            (api_key, None) => PerformanceClientCore::get_api_key(api_key)?,
+            (None, Some(_)) => String::new(),
+        };
+
+        let client_wrapper = match self.client_wrapper {
+            Some(wrapper) => wrapper,
+            None => HttpClientWrapper::new(self.http_version, self.proxy)?,
+        };
+
+        if WARNING_SLOW_PROVIDERS
+            .iter()
+            .any(|&provider| self.base_url.contains(provider))
+        {
+            eprintln!(
+                "Warning: Using {} as the base URL might be slow. Consider using baseten.com instead.",
+                self.base_url
+            );
+        }
+
+        let endpoint_router = self
+            .endpoint_pool
+            .map(EndpointRouter::pooled)
+            .unwrap_or_else(|| EndpointRouter::single(self.base_url.clone()));
+        let base_url = endpoint_router.primary_url().to_string();
+
+        Ok(PerformanceClientCore {
+            api_key,
+            token_provider: self
+                .token_provider
+                .map(|provider| Arc::new(ProvidedToken::new(provider))),
+            base_url: base_url.into(),
+            client_wrapper,
+            endpoint_router,
+        })
+    }
+}
+
 impl PerformanceClientCore {
+    pub fn builder(base_url: String) -> PerformanceClientCoreBuilder {
+        PerformanceClientCoreBuilder {
+            base_url,
+            api_key: None,
+            token_provider: None,
+            http_version: 1,
+            client_wrapper: None,
+            proxy: None,
+            endpoint_pool: None,
+        }
+    }
+
+    /// Shorthand for [`PerformanceClientCore::builder`] with an API key.
     pub fn new(
         base_url: String,
         api_key: Option<String>,
@@ -255,78 +357,16 @@ impl PerformanceClientCore {
         proxy: Option<String>,
         endpoint_pool: Option<Arc<EndpointPool>>,
     ) -> Result<Self, ClientError> {
-        let api_key = Self::get_api_key(api_key)?;
-        Self::build(
+        PerformanceClientCoreBuilder {
             base_url,
             api_key,
-            None,
+            token_provider: None,
             http_version,
             client_wrapper,
             proxy,
             endpoint_pool,
-        )
-    }
-
-    /// Create a client that authenticates every request with a token from `token_provider`,
-    /// for short-lived credentials that must be refreshed while the client is in use.
-    pub fn new_with_token_provider(
-        base_url: String,
-        token_provider: Arc<dyn TokenProvider>,
-        http_version: u8,
-        client_wrapper: Option<Arc<HttpClientWrapper>>,
-        proxy: Option<String>,
-        endpoint_pool: Option<Arc<EndpointPool>>,
-    ) -> Result<Self, ClientError> {
-        Self::build(
-            base_url,
-            String::new(),
-            Some(token_provider),
-            http_version,
-            client_wrapper,
-            proxy,
-            endpoint_pool,
-        )
-    }
-
-    fn build(
-        base_url: String,
-        api_key: String,
-        token_provider: Option<Arc<dyn TokenProvider>>,
-        http_version: u8,
-        client_wrapper: Option<Arc<HttpClientWrapper>>,
-        proxy: Option<String>,
-        endpoint_pool: Option<Arc<EndpointPool>>,
-    ) -> Result<Self, ClientError> {
-        let client_wrapper = if let Some(wrapper) = client_wrapper {
-            wrapper
-        } else {
-            HttpClientWrapper::new(http_version, proxy)?
-        };
-
-        if WARNING_SLOW_PROVIDERS
-            .iter()
-            .any(|&provider| base_url.contains(provider))
-        {
-            eprintln!(
-                "Warning: Using {} as the base URL might be slow. Consider using baseten.com instead.",
-                base_url
-            );
         }
-
-        let endpoint_router = endpoint_pool
-            .map(EndpointRouter::pooled)
-            .unwrap_or_else(|| EndpointRouter::single(base_url.clone()));
-        let base_url = endpoint_router.primary_url().to_string();
-
-        let client = PerformanceClientCore {
-            api_key,
-            token_provider: token_provider.map(|provider| Arc::new(ProvidedToken::new(provider))),
-            base_url: base_url.into(),
-            client_wrapper,
-            endpoint_router,
-        };
-
-        Ok(client)
+        .build()
     }
 
     /// The credential requests use unless a call overrides it.

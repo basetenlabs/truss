@@ -717,33 +717,30 @@ impl PerformanceClient {
     )]
     credentials: Option<Object>,
   ) -> napi::Result<Self> {
-    let http_version = http_version.unwrap_or(1);
-    let wrapper = client_wrapper.map(|c| Arc::clone(&c.inner));
-    let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-    let core_client = match credentials {
-      Some(_) if api_key.is_some() => {
+    let mut builder =
+      PerformanceClientCore::builder(base_url).http_version(http_version.unwrap_or(1));
+    if let Some(wrapper) = client_wrapper {
+      builder = builder.client_wrapper(Arc::clone(&wrapper.inner));
+    }
+    if let Some(proxy) = proxy {
+      builder = builder.proxy(proxy);
+    }
+    if let Some(pool) = endpoint_pool {
+      builder = builder.endpoint_pool(Arc::clone(&pool.inner));
+    }
+    let builder = match (credentials, api_key) {
+      (Some(_), Some(_)) => {
         return Err(create_napi_error(
           "pass either apiKey or credentials, not both",
         ));
       }
-      Some(credentials) => PerformanceClientCore::new_with_token_provider(
-        base_url,
-        Arc::new(JsCredentials::new(&env, credentials)?),
-        http_version,
-        wrapper,
-        proxy,
-        endpoint_pool,
-      ),
-      None => PerformanceClientCore::new(
-        base_url,
-        api_key,
-        http_version,
-        wrapper,
-        proxy,
-        endpoint_pool,
-      ),
-    }
-    .map_err(convert_core_error_to_napi_error)?;
+      (Some(credentials), None) => {
+        builder.token_provider(Arc::new(JsCredentials::new(&env, credentials)?))
+      }
+      (None, Some(api_key)) => builder.api_key(api_key),
+      (None, None) => builder,
+    };
+    let core_client = builder.build().map_err(convert_core_error_to_napi_error)?;
 
     Ok(Self { core_client })
   }
