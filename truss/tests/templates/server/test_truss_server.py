@@ -22,7 +22,7 @@ import pytest
 import yaml
 from starlette.datastructures import Headers
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from truss.templates.shared import log_config, serialization
 
@@ -399,6 +399,86 @@ async def test_execute_request_sets_request_id_in_context(app_path):
         )
 
         mock_request_id_context.set.assert_called_once_with(request_id)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (b'{"error": "boom", "code": 7}', {"error": "boom", "code": 7}),
+        (b'{"detail": "boom"}', {"error": {"detail": "boom"}}),
+        (b"[1, 2]", {"error": [1, 2]}),
+        (b'"boom"', {"error": "boom"}),
+        (b"null", {"error": None}),
+        (b"NaN", {"error": "NaN"}),
+        (b"boom", {"error": "boom"}),
+        (b"", {"error": ""}),
+        (b"\xff", {"error": "\ufffd"}),
+    ],
+)
+async def test_user_error_response_body_has_error_key(app_path, body, expected):
+    """User-returned error responses get the body shape Beefeater produces."""
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        endpoints = _get_endpoints(app_path)
+        endpoints._model.predict = AsyncMock(
+            return_value=Response(body, status_code=400, media_type="text/plain")
+        )
+        response = await endpoints.predict(
+            model_name="model", request=_make_connected_request(), body_raw=b"{}"
+        )
+
+    assert json.loads(response.body) == expected
+    assert response.headers["content-length"] == str(len(response.body))
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["x-baseten-error-source"] == "04"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "user_response",
+    [
+        Response(b"moved", status_code=302),
+        Response(b"boom", status_code=400, headers={"Content-Encoding": "gzip"}),
+        StreamingResponse(iter([b"boom"]), status_code=400),
+    ],
+    ids=["redirect", "encoded", "streaming"],
+)
+async def test_user_response_body_left_alone(app_path, user_response):
+    body = getattr(user_response, "body", None)
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        endpoints = _get_endpoints(app_path)
+        endpoints._model.predict = AsyncMock(return_value=user_response)
+        response = await endpoints.predict(
+            model_name="model", request=_make_connected_request(), body_raw=b"{}"
+        )
+
+    assert response is user_response
+    assert getattr(response, "body", None) == body
+    assert response.headers["x-baseten-error-source"] == "04"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "method, path, status, detail",
+    [
+        ("GET", "/no-such-route", 404, "Not Found"),
+        ("DELETE", "/invocations", 405, "Method Not Allowed"),
+    ],
+)
+async def test_router_errors_have_error_key(
+    app_path, monkeypatch, method, path, status, detail
+):
+    module = importlib.import_module("truss_server")
+    monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    app = module.TrussServer(8080, config).create_application()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.request(method, path)
+    assert response.status_code == status
+    assert response.json() == {"error": {"detail": detail}}
+    assert response.headers["x-baseten-error-source"] == "04"
 
 
 @pytest.mark.anyio

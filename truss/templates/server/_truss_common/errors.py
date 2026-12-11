@@ -1,4 +1,5 @@
 import contextlib
+import json
 import logging
 import sys
 import textwrap
@@ -9,6 +10,7 @@ from typing import Optional, Union
 
 import fastapi
 import pydantic
+import starlette.exceptions
 import starlette.responses
 from fastapi.responses import JSONResponse
 
@@ -68,6 +70,32 @@ def add_error_headers_to_user_response(response: starlette.responses.Response) -
     response.headers.update(_make_baseten_error_headers(_BASETEN_CLIENT_ERROR_CODE))
 
 
+def _reject_json_constant(name: str) -> None:
+    raise ValueError(f"`{name}` is not valid JSON.")
+
+
+def wrap_user_error_body(response: starlette.responses.Response) -> None:
+    """Gives a user-returned error response the body shape Beefeater produces.
+
+    Same rule as Beefeater's `HTTPErrorMessageWithOracleInfo`: a JSON object with an
+    `error` key is kept, any other JSON value is wrapped as `{"error": <value>}`, and
+    non-JSON text as `{"error": "<text>"}`. Streaming and encoded bodies are opaque.
+    """
+    body = getattr(response, "body", None)
+    if body is None or "content-encoding" in response.headers:
+        return
+    text = bytes(body).decode("utf-8", errors="replace")
+    try:
+        # Go's JSON parser rejects NaN and Infinity, Python's accepts them by default.
+        parsed = json.loads(text, parse_constant=_reject_json_constant)
+    except ValueError:
+        parsed = text
+    if not (isinstance(parsed, dict) and "error" in parsed):
+        response.body = json.dumps({"error": parsed}).encode()
+        response.headers["content-length"] = str(len(response.body))
+    response.headers["content-type"] = "application/json"
+
+
 def _make_baseten_response(
     http_status: int, info: Union[str, Exception], baseten_error_code: int
 ) -> fastapi.Response:
@@ -113,6 +141,17 @@ async def exception_handler(_: fastapi.Request, exc: Exception) -> fastapi.Respo
         return _make_baseten_response(
             exc.status_code, exc.detail, _BASETEN_DOWNSTREAM_ERROR_CODE
         )
+    if isinstance(exc, starlette.exceptions.HTTPException):
+        # Raised by the router (unknown route, wrong method). Beefeater wraps
+        # Starlette's default `{"detail": ...}` body the same way.
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"detail": exc.detail}},
+            headers={
+                **(exc.headers or {}),
+                **_make_baseten_error_headers(_BASETEN_CLIENT_ERROR_CODE),
+            },
+        )
     # Fallback case.
     return _make_baseten_response(
         HTTPStatus.INTERNAL_SERVER_ERROR.value,
@@ -129,6 +168,7 @@ HANDLED_EXCEPTIONS = {
     UserCodeError,
     ModelDefinitionError,
     fastapi.HTTPException,
+    starlette.exceptions.HTTPException,
     ModelMethodNotImplemented,
 }
 

@@ -257,6 +257,8 @@ class BasetenEndpoints:
             elif isinstance(result, Response):
                 if result.status_code >= HTTPStatus.MULTIPLE_CHOICES.value:
                     errors.add_error_headers_to_user_response(result)
+                if result.status_code >= HTTPStatus.BAD_REQUEST.value:
+                    errors.wrap_user_error_body(result)
                 return result
             return self._serialize_result(result, self.is_binary(request), span)
 
