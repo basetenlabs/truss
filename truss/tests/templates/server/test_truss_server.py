@@ -127,7 +127,7 @@ def _make_connected_request(request_id=None):
         (None, None, False),
         (False, False, False),
         (None, False, False),
-        (False, None, False),
+        (False, True, False),
         (True, True, False),
         (None, None, True),
         (True, True, True),
@@ -155,7 +155,7 @@ async def test_http_compression(
             monkeypatch.setenv(flag, str(enabled))
 
     expect_decoded = decode is not False and not live_reload
-    expect_encoded = encode is not False and not live_reload
+    expect_encoded = encode is True and not live_reload
     module = importlib.import_module("truss_server")
     monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
     config = yaml.safe_load((app_path / "config.yaml").read_text())
