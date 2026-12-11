@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, Awaitable, Generator, Iterator
 from http import HTTPStatus
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 import pydantic
 import uvicorn
@@ -46,6 +46,12 @@ from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 from starlette_native_compression import CompressionMiddleware
+
+load_json: Callable[[bytes], Any]
+try:
+    from pydantic_core import from_json as load_json
+except ImportError:
+    load_json = json.loads
 
 PYDANTIC_MAJOR_VERSION = int(pydantic.VERSION.split(".")[0])
 
@@ -204,8 +210,8 @@ class BasetenEndpoints:
             else:
                 try:
                     with tracing.section_as_event(span, "json-deserialize"):
-                        inputs = json.loads(body_raw)
-                except json.JSONDecodeError as e:
+                        inputs = load_json(body_raw)
+                except ValueError as e:
                     raise errors.InputParsingError(
                         f"Invalid JSON payload: {str(e)}"
                     ) from e

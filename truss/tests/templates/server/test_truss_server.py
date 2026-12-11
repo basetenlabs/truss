@@ -481,6 +481,17 @@ async def test_execute_request_sets_none_when_no_request_id_header(app_path):
 
 
 @pytest.mark.anyio
+async def test_invalid_untyped_json(app_path):
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        server = importlib.import_module("truss_server")
+        endpoints = _get_endpoints(app_path)
+        with pytest.raises(
+            server.errors.InputParsingError, match="Invalid JSON payload"
+        ):
+            await endpoints.predict("model", _make_connected_request(), b'{"ids":]}')
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "content_type",
     ["application/octet-stream; charset=binary", "Application/Octet-Stream"],
