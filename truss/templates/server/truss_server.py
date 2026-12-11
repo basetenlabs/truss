@@ -551,9 +551,6 @@ class TrussServer:
                 FastAPIRoute(
                     r"/invocations", self._endpoints.invocations, methods=["POST"]
                 ),
-                FastAPIRoute(
-                    r"/hot-reload", self._endpoints.hot_reload, methods=["POST"]
-                ),
             ],
             exception_handlers={
                 exc: errors.exception_handler for exc in errors.HANDLED_EXCEPTIONS
@@ -563,21 +560,32 @@ class TrussServer:
         # This here is a fallback to add our custom headers in all other cases.
         app.add_exception_handler(Exception, errors.exception_handler)
 
+        # Only the live reload control server calls this.
+        if self._config.get("live_reload", False):
+            app.router.routes.append(
+                FastAPIRoute(
+                    r"/hot-reload", self._endpoints.hot_reload, methods=["POST"]
+                )
+            )
+
         decompress_requests = os.getenv(
-            "TRUSS_ENABLE_REQUEST_DECOMPRESSION", ""
+            "TRUSS_ENABLE_REQUEST_DECOMPRESSION", "1"
         ).strip().lower() in {"1", "true"}
         compress_responses = os.getenv(
-            "TRUSS_ENABLE_RESPONSE_COMPRESSION", ""
+            "TRUSS_ENABLE_RESPONSE_COMPRESSION", "0"
         ).strip().lower() in {"1", "true"}
         if not self._config.get("live_reload", False) and (
             decompress_requests or compress_responses
         ):
             app.add_middleware(
                 CompressionMiddleware,
+                response_encodings=("zstd",),
                 decompress_requests=decompress_requests,
                 compress_responses=compress_responses,
                 max_compressed_size=100 * 1024 * 1024,
                 max_decoded_size=100 * 1024 * 1024,
+                min_response_size=8 * 1024,
+                zstd_level=1,
             )
 
         # Unregister default prometheus metrics collectors

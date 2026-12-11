@@ -7,6 +7,10 @@ on:
         type: boolean
         required: false
         default: true
+      changed_version:
+        description: Truss package version when the project version changes
+        type: string
+        default: ''
       store_durations_serially:
         type: boolean
         required: false
@@ -138,6 +142,16 @@ jobs:
           python-version: ${{ matrix.python_version }}
       - run: sudo mkdir -p /bptr && sudo chown $(whoami):$(whoami) /bptr
       - run: uv sync
+      - name: Wait for the Truss wheel on PyPI
+        if: inputs.changed_version != ''
+        timeout-minutes: 1
+        env:
+          TRUSS_VERSION: ${{ inputs.changed_version }}
+        run: |
+          until python -m pip --isolated download --no-cache-dir --no-deps --only-binary=:all: \
+            --index-url https://pypi.org/simple --dest "$RUNNER_TEMP" "truss==$TRUSS_VERSION"; do
+            sleep 15
+          done
       - name: Run Chains Tests
         run: |
           if [[ "${{ inputs.run_only_integration }}" == "true" ]]; then

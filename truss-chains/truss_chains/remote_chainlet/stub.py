@@ -10,7 +10,6 @@ from typing import (
     Any,
     AsyncIterator,
     ClassVar,
-    Dict,
     Iterator,
     Mapping,
     Optional,
@@ -30,11 +29,17 @@ from truss_chains import private_types, public_types
 from truss_chains import utils as chains_utils
 from truss_chains.remote_chainlet import utils
 
+try:
+    from compression import zstd
+except ImportError:
+    import zstandard as zstd
+
 if TYPE_CHECKING:
     import aiohttp
 
 
 DEFAULT_DNS_CACHE_TIMEOUT_SECONDS = 300
+_MIN_COMPRESSION_BYTES = 1024
 
 
 _RetryPolicyT = TypeVar("_RetryPolicyT", tenacity.AsyncRetrying, tenacity.Retrying)
@@ -291,7 +296,6 @@ class StubBase(BasetenSession, abc.ABC):
     def _make_request_params(
         self, inputs: InputT, for_httpx: bool = False
     ) -> Mapping[str, Any]:
-        kwargs: Dict[str, Any] = {}
         headers = {}
         if trace_parent := utils.get_trace_parent():
             headers[private_types.OTEL_TRACE_PARENT_HEADER_KEY] = trace_parent
@@ -300,27 +304,37 @@ class StubBase(BasetenSession, abc.ABC):
         if chain_request_id := utils.get_chain_request_id():
             headers[private_types.CHAIN_REQUEST_ID_HEADER_KEY] = chain_request_id
 
-        if isinstance(inputs, pydantic.BaseModel):
-            if self._service_descriptor.options.use_binary:
-                data_dict = inputs.model_dump(mode="python")
-                data_key = "content" if for_httpx else "data"
-                kwargs[data_key] = serialization.truss_msgpack_serialize(data_dict)
-                headers["Content-Type"] = "application/octet-stream"
+        options = self._service_descriptor.options
+        if options.use_binary:
+            value = (
+                inputs.model_dump(mode="python")
+                if isinstance(inputs, pydantic.BaseModel)
+                else inputs
+            )
+            body = serialization.truss_msgpack_serialize(value)
+            headers["Content-Type"] = "application/octet-stream"
+        else:
+            headers["Content-Type"] = "application/json"
+            if isinstance(inputs, pydantic.BaseModel):
+                body = inputs.model_dump_json().encode()
+            elif not options.compress_requests:
+                return {"headers": headers, "json": inputs}
+            elif for_httpx:
+                body = httpx.Request("POST", self._target_url, json=inputs).content
             else:
-                data_key = "content" if for_httpx else "data"
-                kwargs[data_key] = inputs.model_dump_json()
-                headers["Content-Type"] = "application/json"
-        else:  # inputs is JSON dict.
-            if self._service_descriptor.options.use_binary:
-                data_key = "content" if for_httpx else "data"
-                kwargs[data_key] = serialization.truss_msgpack_serialize(inputs)
-                headers["Content-Type"] = "application/octet-stream"
-            else:
-                kwargs["json"] = inputs
-                headers["Content-Type"] = "application/json"
+                body = json.dumps(inputs).encode()
 
-        kwargs["headers"] = headers
-        return kwargs
+        if options.compress_requests and len(body) >= _MIN_COMPRESSION_BYTES:
+            compressed = zstd.compress(body, level=3)
+            if len(compressed) < len(body):
+                body = compressed
+                headers["Content-Encoding"] = "zstd"
+        return {"headers": headers, "content" if for_httpx else "data": body}
+
+    async def _make_async_request_params(self, inputs: InputT) -> Mapping[str, Any]:
+        if self._service_descriptor.options.compress_requests:
+            return await asyncio.to_thread(self._make_request_params, inputs)
+        return self._make_request_params(inputs)
 
     def _response_to_pydantic(
         self, response: bytes, output_model: Type[OutputModelT]
@@ -386,7 +400,7 @@ class StubBase(BasetenSession, abc.ABC):
         self, inputs: InputT, output_model: Optional[Type[OutputModelT]] = None
     ) -> Union[OutputModelT, Any]:
         retry = self._make_retry_policy(tenacity.AsyncRetrying)
-        params = self._make_request_params(inputs)
+        params = await self._make_async_request_params(inputs)
 
         async def _rpc() -> bytes:
             client: "aiohttp.ClientSession"
@@ -411,7 +425,7 @@ class StubBase(BasetenSession, abc.ABC):
 
     async def predict_async_stream(self, inputs: InputT) -> AsyncIterator[bytes]:
         retry = self._make_retry_policy(tenacity.AsyncRetrying)
-        params = self._make_request_params(inputs)
+        params = await self._make_async_request_params(inputs)
 
         async def _rpc() -> AsyncIterator[bytes]:
             client: "aiohttp.ClientSession"

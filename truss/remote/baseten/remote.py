@@ -271,7 +271,12 @@ class BasetenRemote(TrussRemote):
             teams=team_info,
             issuer="https://oidc.baseten.co",
             audience="oidc.baseten.co",
-            workload_types=["model_container", "model_build"],
+            workload_types=[
+                "model_container",
+                "model_build",
+                "training_container",
+                "training_build",
+            ],
         )
 
     def get_aws_assume_role_info(self) -> Optional[custom_types.AwsAssumeRoleInfo]:

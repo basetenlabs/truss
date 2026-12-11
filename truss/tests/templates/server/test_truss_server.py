@@ -1,5 +1,4 @@
 import asyncio
-import gzip
 import importlib
 import json
 import logging
@@ -23,14 +22,9 @@ import yaml
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette_native_compression import _native
 
 from truss.templates.shared import log_config, serialization
-
-_HTTP_CODECS = {"gzip": gzip}
-if sys.version_info >= (3, 14):
-    from compression import zstd
-
-    _HTTP_CODECS["zstd"] = zstd
 
 
 @pytest.fixture
@@ -120,23 +114,58 @@ def _make_connected_request(request_id=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("encoding", _HTTP_CODECS)
+@pytest.mark.parametrize("request_encoding", ["br", "zstd", "gzip"])
+@pytest.mark.parametrize(
+    "response_size, require_encoding",
+    [(8 * 1024 - 1, False), (8 * 1024, False), (5, True)],
+    ids=["below-threshold", "at-threshold", "identity-disallowed"],
+)
 @pytest.mark.parametrize(
     "decode, encode, live_reload",
     [
+        (None, None, False),
         (False, False, False),
-        (True, False, False),
+        (None, False, False),
         (False, True, False),
         (True, True, False),
+        (None, None, True),
         (True, True, True),
     ],
-    ids=["off", "request", "response", "both", "live-reload"],
+    ids=[
+        "default",
+        "off",
+        "request-only",
+        "response-only",
+        "both-explicit",
+        "live-reload-default",
+        "live-reload-explicit",
+    ],
 )
 async def test_http_compression(
-    app_path, monkeypatch, decode, encode, live_reload, encoding
+    app_path,
+    monkeypatch,
+    decode,
+    encode,
+    live_reload,
+    request_encoding,
+    response_size,
+    require_encoding,
 ):
-    monkeypatch.setenv("TRUSS_ENABLE_REQUEST_DECOMPRESSION", str(decode))
-    monkeypatch.setenv("TRUSS_ENABLE_RESPONSE_COMPRESSION", str(encode))
+    for flag, enabled in (
+        ("TRUSS_ENABLE_REQUEST_DECOMPRESSION", decode),
+        ("TRUSS_ENABLE_RESPONSE_COMPRESSION", encode),
+    ):
+        if enabled is None:
+            monkeypatch.delenv(flag, raising=False)
+        else:
+            monkeypatch.setenv(flag, str(enabled))
+
+    expect_decoded = decode is not False and not live_reload
+    expect_encoded = (
+        encode is True
+        and not live_reload
+        and (response_size >= 8 * 1024 or require_encoding)
+    )
     module = importlib.import_module("truss_server")
     monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
     config = yaml.safe_load((app_path / "config.yaml").read_text())
@@ -145,12 +174,13 @@ async def test_http_compression(
 
     @app.post("/echo")
     async def echo(request: Request):
-        return Response(await request.body())
+        return Response((await request.body()).ljust(response_size, b" "))
 
-    codec = _HTTP_CODECS[encoding]
-    body = codec.compress(b"hello")
-    accept = f"{encoding}, identity;q=0"
-    headers = {"Content-Encoding": encoding, "Accept-Encoding": accept}
+    body = await _native.compress(b"hello", request_encoding, 1)
+    accept = "br, gzip, zstd;q=0.5"
+    if require_encoding:
+        accept += ", identity;q=0"
+    headers = {"Content-Encoding": request_encoding, "Accept-Encoding": accept}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
     ) as client:
@@ -158,10 +188,42 @@ async def test_http_compression(
             wire_body = b"".join([chunk async for chunk in response.aiter_raw()])
     assert response.status_code == 200
     assert response.headers.get("Content-Encoding") == (
-        encoding if encode and not live_reload else None
+        "zstd" if expect_encoded else None
     )
-    result = codec.decompress(wire_body) if encode and not live_reload else wire_body
-    assert result == (b"hello" if decode and not live_reload else body)
+    expected_body = (b"hello" if expect_decoded else body).ljust(response_size, b" ")
+    result = (
+        await _native.decompress(wire_body, "zstd", len(expected_body))
+        if expect_encoded
+        else wire_body
+    )
+    assert result == expected_body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live_reload", [False, True])
+async def test_hot_reload_route_only_with_live_reload(
+    app_path, monkeypatch, live_reload
+):
+    module = importlib.import_module("truss_server")
+    monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    config["live_reload"] = live_reload
+    app = module.TrussServer(8080, config).create_application()
+
+    routes = {getattr(r, "path", None): r for r in app.routes}
+    assert ("/hot-reload" in routes) == live_reload
+    if live_reload:
+        # Same response class as the other built-in routes; the app default needs orjson.
+        assert (
+            routes["/hot-reload"].response_class
+            == routes["/invocations"].response_class
+        )
+    else:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post("/hot-reload")
+        assert response.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -336,6 +398,67 @@ async def test_execute_request_sets_request_id_in_context(app_path):
         )
 
         mock_request_id_context.set.assert_called_once_with(request_id)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body, media_type",
+    [
+        (b'{"detail": "model error"}', "application/json"),
+        (b"model error", "text/plain"),
+    ],
+)
+async def test_model_owned_error_response_keeps_its_body_without_marker(
+    app_path, body, media_type
+):
+    user_response = Response(
+        body,
+        status_code=400,
+        media_type=media_type,
+        headers={"X-BASETEN-ERROR-FORMAT": "json-envelope-v1"},
+    )
+
+    async def predict(inputs, request):
+        return user_response
+
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        endpoints = _get_endpoints(app_path)
+        endpoints._model.predict = predict
+        response = await endpoints.predict(
+            model_name="model", request=_make_connected_request(), body_raw=b"{}"
+        )
+
+    assert response is user_response
+    assert response.body == body
+    assert response.headers["x-baseten-error-source"] == "04"
+    assert "x-baseten-error-format" not in response.headers
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "method, path, status, detail",
+    [
+        ("GET", "/no-such-route", 404, "Not Found"),
+        ("DELETE", "/invocations", 405, "Method Not Allowed"),
+    ],
+)
+async def test_router_errors_have_error_key(
+    app_path, monkeypatch, method, path, status, detail
+):
+    module = importlib.import_module("truss_server")
+    monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    app = module.TrussServer(8080, config).create_application()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.request(method, path)
+    assert response.status_code == status
+    assert response.json() == {"error": {"detail": detail}}
+    assert response.headers["x-baseten-error-source"] == "04"
+    assert response.headers["x-baseten-error-format"] == "json-envelope-v1"
+    if status == 405:
+        assert response.headers["allow"] == "POST"
 
 
 @pytest.mark.anyio

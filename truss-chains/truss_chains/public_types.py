@@ -524,12 +524,15 @@ class RPCOptions(custom_types.SafeModel):
           remote chainlet. Excessive requests will be queued and a warning
           will be shown. Try to design your algorithm in a way that spreads requests
           evenly over time so that this the default value can be used.
+        compress_requests: Use Zstandard for requests of at least 1 KiB when it reduces
+          their size. Requires a local encoder and request decompression on the receiver.
     """
 
     retries: int = 1
     timeout_sec: float = DEFAULT_TIMEOUT_SEC
     use_binary: bool = False
     concurrency_limit: int = DEFAULT_CONCURRENCY_LIMIT
+    compress_requests: bool = False
 
 
 ### Interfaces #########################################################################

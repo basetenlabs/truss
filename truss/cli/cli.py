@@ -243,9 +243,14 @@ def _create_oidc_table(oidc_info) -> rich.table.Table:
 
     table.add_section()
     table.add_row(
-        "Subject Claim Format",
+        "Model Subject Format",
         "v=1:org=<org_id>:team=<team_id>:model=<model_id>:"
         "deployment=<deployment_id>:environment=<environment>:type=<workload_type>",
+    )
+    table.add_row(
+        "Training Subject Format",
+        "v=1:org=<org_id>:team=<team_id>:project=<project_id>:"
+        "job=<job_id>:type=<workload_type>",
     )
 
     return table

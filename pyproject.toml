@@ -1,6 +1,6 @@
 [project]
 name = "truss"
-version = "0.18.47"
+version = "0.18.48"
 description = "A seamless bridge from model development to model delivery"
 authors = [
     { name = "Pankaj Gupta", email = "no-reply@baseten.co" },
@@ -38,7 +38,7 @@ dependencies = [
     "certifi>=2026.10.19",
     "click>=8.0.3,<9",
     "google-cloud-storage>=2.10.0",
-    "httpx>=0.24.1",
+    "httpx[zstd]>=0.27.1",
     "httpx-ws>=0.7.1,<0.8",
     "inquirerpy>=0.3.4,<0.4",
     "keyring>=25,<26",
@@ -106,7 +106,7 @@ dev-server = [
     "uvicorn>=0.24.0",
     "uvloop>=0.17.0; sys_platform != 'win32'",
     "websockets>=14.0",
-    "starlette-native-compression==0.1.6",
+    "starlette-native-compression==0.1.9",
 ]
 
 [tool.uv]
