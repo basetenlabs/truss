@@ -583,6 +583,8 @@ class TrussServer:
                 compress_responses=compress_responses,
                 max_compressed_size=100 * 1024 * 1024,
                 max_decoded_size=100 * 1024 * 1024,
+                min_response_size=8 * 1024,
+                zstd_level=1,
             )
 
         # Unregister default prometheus metrics collectors

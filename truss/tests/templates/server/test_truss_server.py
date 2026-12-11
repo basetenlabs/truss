@@ -122,6 +122,11 @@ def _make_connected_request(request_id=None):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("encoding", _HTTP_CODECS)
 @pytest.mark.parametrize(
+    "response_size, require_encoding",
+    [(8 * 1024 - 1, False), (8 * 1024, False), (5, True)],
+    ids=["below-threshold", "at-threshold", "identity-disallowed"],
+)
+@pytest.mark.parametrize(
     "decode, encode, live_reload",
     [
         (None, None, False),
@@ -143,7 +148,14 @@ def _make_connected_request(request_id=None):
     ],
 )
 async def test_http_compression(
-    app_path, monkeypatch, decode, encode, live_reload, encoding
+    app_path,
+    monkeypatch,
+    decode,
+    encode,
+    live_reload,
+    encoding,
+    response_size,
+    require_encoding,
 ):
     for flag, enabled in (
         ("TRUSS_ENABLE_REQUEST_DECOMPRESSION", decode),
@@ -155,7 +167,11 @@ async def test_http_compression(
             monkeypatch.setenv(flag, str(enabled))
 
     expect_decoded = decode is not False and not live_reload
-    expect_encoded = encode is True and not live_reload
+    expect_encoded = (
+        encode is True
+        and not live_reload
+        and (response_size >= 8 * 1024 or require_encoding)
+    )
     module = importlib.import_module("truss_server")
     monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
     config = yaml.safe_load((app_path / "config.yaml").read_text())
@@ -164,11 +180,11 @@ async def test_http_compression(
 
     @app.post("/echo")
     async def echo(request: Request):
-        return Response(await request.body())
+        return Response((await request.body()).ljust(response_size, b" "))
 
     codec = _HTTP_CODECS[encoding]
     body = codec.compress(b"hello")
-    accept = f"{encoding}, identity;q=0"
+    accept = f"{encoding}, identity;q=0" if require_encoding else encoding
     headers = {"Content-Encoding": encoding, "Accept-Encoding": accept}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
@@ -180,7 +196,8 @@ async def test_http_compression(
         encoding if expect_encoded else None
     )
     result = codec.decompress(wire_body) if expect_encoded else wire_body
-    assert result == (b"hello" if expect_decoded else body)
+    expected_body = b"hello" if expect_decoded else body
+    assert result == expected_body.ljust(response_size, b" ")
 
 
 @pytest.mark.asyncio
