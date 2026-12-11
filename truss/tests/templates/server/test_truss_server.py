@@ -401,6 +401,67 @@ async def test_execute_request_sets_request_id_in_context(app_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body, media_type",
+    [
+        (b'{"detail": "model error"}', "application/json"),
+        (b"model error", "text/plain"),
+    ],
+)
+async def test_model_owned_error_response_keeps_its_body_without_marker(
+    app_path, body, media_type
+):
+    user_response = Response(
+        body,
+        status_code=400,
+        media_type=media_type,
+        headers={"X-BASETEN-ERROR-FORMAT": "json-envelope-v1"},
+    )
+
+    async def predict(inputs, request):
+        return user_response
+
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        endpoints = _get_endpoints(app_path)
+        endpoints._model.predict = predict
+        response = await endpoints.predict(
+            model_name="model", request=_make_connected_request(), body_raw=b"{}"
+        )
+
+    assert response is user_response
+    assert response.body == body
+    assert response.headers["x-baseten-error-source"] == "04"
+    assert "x-baseten-error-format" not in response.headers
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "method, path, status, detail",
+    [
+        ("GET", "/no-such-route", 404, "Not Found"),
+        ("DELETE", "/invocations", 405, "Method Not Allowed"),
+    ],
+)
+async def test_router_errors_have_error_key(
+    app_path, monkeypatch, method, path, status, detail
+):
+    module = importlib.import_module("truss_server")
+    monkeypatch.setattr(module.REGISTRY, "unregister", lambda _: None)
+    config = yaml.safe_load((app_path / "config.yaml").read_text())
+    app = module.TrussServer(8080, config).create_application()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.request(method, path)
+    assert response.status_code == status
+    assert response.json() == {"error": {"detail": detail}}
+    assert response.headers["x-baseten-error-source"] == "04"
+    assert response.headers["x-baseten-error-format"] == "json-envelope-v1"
+    if status == 405:
+        assert response.headers["allow"] == "POST"
+
+
+@pytest.mark.anyio
 async def test_execute_request_sets_none_when_no_request_id_header(app_path):
     """Verify _execute_request sets None in context when x-baseten-request-id is missing."""
     mock_request = _make_connected_request()
