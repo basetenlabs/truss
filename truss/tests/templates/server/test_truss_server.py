@@ -401,6 +401,14 @@ async def test_execute_request_sets_request_id_in_context(app_path):
         mock_request_id_context.set.assert_called_once_with(request_id)
 
 
+def _returning(response):
+    # A plain function: the server reads `method.__name__`, which mocks lack on 3.9.
+    async def predict(inputs, request):
+        return response
+
+    return predict
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "body, expected",
@@ -420,8 +428,8 @@ async def test_user_error_response_body_has_error_key(app_path, body, expected):
     """User-returned error responses get the body shape Beefeater produces."""
     with _clear_truss_server_modules(), _change_directory(app_path):
         endpoints = _get_endpoints(app_path)
-        endpoints._model.predict = AsyncMock(
-            return_value=Response(body, status_code=400, media_type="text/plain")
+        endpoints._model.predict = _returning(
+            Response(body, status_code=400, media_type="text/plain")
         )
         response = await endpoints.predict(
             model_name="model", request=_make_connected_request(), body_raw=b"{}"
@@ -447,7 +455,7 @@ async def test_user_response_body_left_alone(app_path, user_response):
     body = getattr(user_response, "body", None)
     with _clear_truss_server_modules(), _change_directory(app_path):
         endpoints = _get_endpoints(app_path)
-        endpoints._model.predict = AsyncMock(return_value=user_response)
+        endpoints._model.predict = _returning(user_response)
         response = await endpoints.predict(
             model_name="model", request=_make_connected_request(), body_raw=b"{}"
         )
