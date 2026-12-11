@@ -128,6 +128,7 @@ def _build(**overrides):
         environment_variables={},
         enable_cache=True,
         enable_ssh=True,
+        runtime_oidc_enabled=False,
     )
     kwargs.update(overrides)
     return build_exec_project(**kwargs)
@@ -1276,15 +1277,55 @@ def test_exec_provisions_the_api_key_secret_without_secret_flags(tmp_path):
     )
 
     assert result.exit_code == 0, result.output
-    environment_variables = mock_push.call_args[1][
-        "config"
-    ].job.runtime.environment_variables
+    runtime = mock_push.call_args[1]["config"].job.runtime
+    assert not runtime.oidc.enabled
+    environment_variables = runtime.environment_variables
     assert environment_variables[BASETEN_API_KEY_ENV_VAR] == SecretReference(
         name=secret_name
     )
     assert environment_variables["PLAIN"] == "1"
     remote.api.create_api_key.assert_not_called()
     assert secret_name in _message_text(result)
+
+
+def test_exec_launches_with_runtime_oidc_and_no_api_key(tmp_path: Path) -> None:
+    remote = _mock_remote(secrets=(), provisioned=False)
+    result, mock_push = _invoke_exec(
+        [
+            "--runtime-oidc",
+            "--no-api-key",
+            "--env",
+            "BASETEN_TRUST_RULE_ID=example-rule",
+            "--",
+            *USER_COMMAND,
+        ],
+        tmp_path,
+        remote=remote,
+    )
+
+    assert result.exit_code == 0, result.output
+    runtime = mock_push.call_args[1]["config"].job.runtime
+    assert runtime.oidc.enabled
+    assert runtime.environment_variables["BASETEN_TRUST_RULE_ID"] == "example-rule"
+    assert BASETEN_API_KEY_ENV_VAR not in runtime.environment_variables
+    assert runtime.start_commands == [USER_COMMAND_STR]
+    remote.api.create_api_key.assert_not_called()
+    remote.api.upsert_team_secret.assert_not_called()
+
+
+def test_exec_runtime_oidc_keeps_default_api_key_provisioning(tmp_path: Path) -> None:
+    secret_name = team_api_key_secret_name("team1")
+    remote = _mock_remote(secrets=(secret_name,))
+    result, mock_push = _invoke_exec(
+        ["--runtime-oidc", "--", *USER_COMMAND], tmp_path, remote=remote
+    )
+
+    assert result.exit_code == 0, result.output
+    runtime = mock_push.call_args[1]["config"].job.runtime
+    assert runtime.oidc.enabled
+    assert runtime.environment_variables[BASETEN_API_KEY_ENV_VAR] == SecretReference(
+        name=secret_name
+    )
 
 
 def test_exec_does_not_override_an_explicit_baseten_api_key(tmp_path):
@@ -1330,18 +1371,28 @@ def test_exec_no_api_key_skips_provisioning_entirely(tmp_path):
     assert BASETEN_API_KEY_ENV_VAR not in environment_variables
 
 
-def test_exec_still_pushes_when_the_api_key_cannot_be_provisioned(tmp_path):
-    """A command that never calls the Baseten API needs no credential."""
+@pytest.mark.parametrize(
+    ("oidc_args", "expected_hint", "unexpected_hint"),
+    [
+        ([], "--secret BASETEN_API_KEY", "--no-api-key"),
+        (["--runtime-oidc"], "--no-api-key", "--secret BASETEN_API_KEY"),
+    ],
+)
+def test_exec_still_pushes_when_the_api_key_cannot_be_provisioned(
+    tmp_path: Path, oidc_args: list[str], expected_hint: str, unexpected_hint: str
+) -> None:
     remote = _mock_remote(secrets=(), provisioned=False)
     remote.api.create_api_key.side_effect = RuntimeError("403 Forbidden")
 
     result, mock_push = _invoke_exec(
-        ["--", "python", "my_script.py"], tmp_path, remote=remote
+        [*oidc_args, "--", *USER_COMMAND], tmp_path, remote=remote
     )
 
     assert result.exit_code == 0, result.output
     message = _message_text(result)
     assert "could not provision a team Baseten API key" in message
+    assert expected_hint in message
+    assert unexpected_hint not in message
     assert "403 Forbidden" not in message
     environment_variables = mock_push.call_args[1][
         "config"
