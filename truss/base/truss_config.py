@@ -1704,6 +1704,53 @@ def validate_dockerfile_rendered_fields(config: Mapping[str, Any]) -> None:
                     )
 
 
+_PATH_SEPARATOR_RE = re.compile(r"[\\/]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _is_truss_root(value: str) -> bool:
+    """Whether a relative dir path names the truss directory itself, such as ``.`` or ``./``."""
+    return bool(value.strip()) and not [
+        s for s in _PATH_SEPARATOR_RE.split(value) if s not in ("", ".")
+    ]
+
+
+def _validate_truss_relative_path(
+    value: str, field: str, allow_root: bool = False
+) -> str:
+    """Require a relative path that cannot step out of the directory it is joined to.
+
+    The value must name a subdirectory: not empty and, unless ``allow_root``, not
+    the directory itself (``.``). Both separators are checked on every platform. A path rooted with a
+    separator, a Windows drive or a UNC prefix counts as absolute. A segment made
+    only of dots and spaces is rejected, because Windows trims trailing dots and
+    spaces and would treat ``.. `` or ``...`` as ``..``.
+    """
+    if _CONTROL_CHAR_RE.search(value):
+        raise ValueError(f"{field} must not contain control characters.")
+    if (
+        value.startswith(("/", "\\"))
+        or pathlib.PurePosixPath(value).anchor
+        or pathlib.PureWindowsPath(value).anchor
+    ):
+        raise ValueError(
+            f"{field} must be a path relative to the truss directory, got {value!r}."
+        )
+    segments = [s for s in _PATH_SEPARATOR_RE.split(value) if s not in ("", ".")]
+    if allow_root and _is_truss_root(value):
+        return value
+    if not segments or not value.strip():
+        raise ValueError(
+            f"{field} must name a directory inside the truss, got {value!r}."
+        )
+    if any(not s.strip(" .") for s in segments):
+        raise ValueError(
+            f"{field} must not contain `..` segments, got {value!r}. "
+            "It has to stay inside the truss directory."
+        )
+    return value
+
+
 class TrussConfig(custom_types.ConfigModel):
     """Configuration for a Truss model deployment."""
 
@@ -1990,6 +2037,37 @@ class TrussConfig(custom_types.ConfigModel):
     def load_requirements_file_from_filepath(yaml_path: pathlib.Path) -> list[str]:
         config = TrussConfig.from_yaml(yaml_path)
         return config.load_requirements_from_file(yaml_path.parent)
+
+    @pydantic.field_validator("data_dir", "model_module_dir", "bundled_packages_dir")
+    @classmethod
+    def _validate_truss_relative_dir(
+        cls, value: str, info: pydantic.ValidationInfo
+    ) -> str:
+        # These directories are joined to the truss directory, the shadow truss and
+        # the build context, and files are written into them. Keep them inside.
+        # model_module_dir may be the truss root; _validate_model_module_dir_root
+        # limits that to configs that do not load model.py.
+        return _validate_truss_relative_path(
+            value, info.field_name, allow_root=info.field_name == "model_module_dir"
+        )
+
+    @pydantic.model_validator(mode="after")
+    def _validate_model_module_dir_root(self) -> "TrussConfig":
+        # The image copies model_module_dir to /app/model, but the server looks for
+        # model.py under model_module_dir, so with "." it looks for /app/model.py and
+        # fails to load. Only configs that never load model.py, a custom docker
+        # server or a TRT-LLM model, can use the truss root.
+        if (
+            _is_truss_root(self.model_module_dir)
+            and self.docker_server is None
+            and self.trt_llm is None
+        ):
+            raise ValueError(
+                f"model_module_dir {self.model_module_dir!r} is the truss directory, "
+                "which works only with `docker_server` or `trt_llm`. Put model.py "
+                "in a subdirectory such as `model`."
+            )
+        return self
 
     @pydantic.field_validator("python_version")
     def _validate_python_version(cls, v: str) -> str:

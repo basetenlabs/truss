@@ -3050,3 +3050,92 @@ def test_dockerfile_rendered_fields_reject_unsafe_secret_mount_paths():
 def test_dockerfile_rendered_fields_checked_for_python_constructed_config():
     with pytest.raises(pydantic.ValidationError, match="base_image.image"):
         TrussConfig(base_image=BaseImage(image="img:1\nRUN echo injected"))
+
+
+@pytest.mark.parametrize(
+    "field", ["data_dir", "model_module_dir", "bundled_packages_dir"]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "../../../.ssh",
+        "packages/../../escape",
+        "..",
+        "..\\..\\.ssh",
+        "/home/user/.ssh",
+        "\\\\server\\share",
+        "C:\\Users\\me",
+        "C:relative",
+        "\\x\\.ssh",
+        "\\Users\\victim\\.ssh",
+        "/",
+        "\\",
+        ".",
+        "./",
+        "./.",
+        "...",
+        ".. ",
+        " ..",
+        "packages/.. /x",
+        "packages\x00",
+        "pack\nages",
+        "",
+        "  ",
+    ],
+)
+def test_truss_dirs_reject_paths_outside_truss(field, value):
+    with pytest.raises(pydantic.ValidationError, match=field):
+        TrussConfig.from_dict({field: value})
+
+
+@pytest.mark.parametrize(
+    "field", ["data_dir", "model_module_dir", "bundled_packages_dir"]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "packages",
+        "src/packages",
+        "./packages",
+        "my..dir",
+        "packages/",
+        ".hidden",
+        "a.b",
+    ],
+)
+def test_truss_dirs_accept_relative_paths(field, value):
+    assert getattr(TrussConfig.from_dict({field: value}), field) == value
+
+
+@pytest.mark.parametrize("value", [".", "./", "./."])
+def test_model_module_dir_root_rejected_when_model_py_is_loaded(value):
+    with pytest.raises(pydantic.ValidationError, match="docker_server"):
+        TrussConfig.from_dict({"model_module_dir": value})
+
+
+@pytest.mark.parametrize("value", [".", "./", "./."])
+def test_model_module_dir_root_allowed_with_docker_server(value):
+    config = TrussConfig.from_dict(
+        {"model_module_dir": value, "docker_server": _DOCKER_SERVER}
+    )
+    assert config.model_module_dir == value
+
+
+@pytest.mark.parametrize("value", [".", "./", "./."])
+def test_model_module_dir_root_allowed_with_trt_llm(trtllm_config, value):
+    config = TrussConfig.from_dict({**trtllm_config, "model_module_dir": value})
+    assert config.model_module_dir == value
+
+
+@pytest.mark.parametrize("field", ["data_dir", "bundled_packages_dir"])
+def test_other_truss_dirs_reject_root_with_docker_server(field):
+    with pytest.raises(pydantic.ValidationError, match=field):
+        TrussConfig.from_dict({field: ".", "docker_server": _DOCKER_SERVER})
+
+
+@pytest.mark.parametrize("value", ["../x", "/abs", ".. "])
+def test_model_module_dir_escape_rejected_with_docker_server(value):
+    with pytest.raises(pydantic.ValidationError, match="model_module_dir"):
+        TrussConfig.from_dict(
+            {"model_module_dir": value, "docker_server": _DOCKER_SERVER}
+        )
