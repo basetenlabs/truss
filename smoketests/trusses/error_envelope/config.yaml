@@ -1,0 +1,7 @@
+model_name: truss-error-envelope-smoke
+python_version: py311
+resources:
+  cpu: "1"
+  memory: 2Gi
+environment_variables:
+  TRUSS_ENABLE_RESPONSE_COMPRESSION: "1"
