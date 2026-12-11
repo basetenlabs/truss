@@ -572,7 +572,7 @@ class TrussServer:
             "TRUSS_ENABLE_REQUEST_DECOMPRESSION", "1"
         ).strip().lower() in {"1", "true"}
         compress_responses = os.getenv(
-            "TRUSS_ENABLE_RESPONSE_COMPRESSION", "1"
+            "TRUSS_ENABLE_RESPONSE_COMPRESSION", "0"
         ).strip().lower() in {"1", "true"}
         if not self._config.get("live_reload", False) and (
             decompress_requests or compress_responses
