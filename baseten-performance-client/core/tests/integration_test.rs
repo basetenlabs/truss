@@ -435,7 +435,7 @@ fn single_request_preference() -> RequestProcessingPreference {
 }
 
 fn health_check_wrapper() -> Arc<HttpClientWrapper> {
-    HttpClientWrapper::new(1, None).expect("test health-check client wrapper should build")
+    HttpClientWrapper::new(1, None, false).expect("test health-check client wrapper should build")
 }
 
 fn test_endpoint(base_url: &str) -> Endpoint {

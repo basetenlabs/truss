@@ -126,12 +126,8 @@ impl Deref for ClientGuard {
 }
 
 impl HttpClientWrapper {
-    pub fn new(http_version: u8, proxy: Option<String>) -> Result<Arc<Self>, ClientError> {
-        Self::new_with_dns(http_version, proxy, false)
-    }
-
-    /// Enable the shared Hickory resolver for every connection in this pool.
-    pub fn new_with_dns(
+    /// Set use_hickory_dns to share a DNS cache across opted-in pools.
+    pub fn new(
         http_version: u8,
         proxy: Option<String>,
         use_hickory_dns: bool,
@@ -310,7 +306,7 @@ impl PerformanceClientCore {
         let client_wrapper = if let Some(wrapper) = client_wrapper {
             wrapper
         } else {
-            HttpClientWrapper::new(http_version, proxy)?
+            HttpClientWrapper::new(http_version, proxy, false)?
         };
 
         if WARNING_SLOW_PROVIDERS
@@ -1231,9 +1227,9 @@ mod dns {
     fn clients_share_resolver() {
         let resolver = shared().unwrap();
         for version in [1, 2] {
-            let default = super::HttpClientWrapper::new(version, None).unwrap();
+            let default = super::HttpClientWrapper::new(version, None, false).unwrap();
             let before = Arc::strong_count(&resolver);
-            let cached = super::HttpClientWrapper::new_with_dns(version, None, true).unwrap();
+            let cached = super::HttpClientWrapper::new(version, None, true).unwrap();
             assert!(Arc::strong_count(&resolver) > before);
             drop(cached);
             assert_eq!(Arc::strong_count(&resolver), before);

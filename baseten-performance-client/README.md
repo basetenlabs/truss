@@ -31,23 +31,6 @@ their own tracing subscriber should use `default-features = false` and enable
 `rustls` (or `native-tls`) explicitly. This disables automatic subscriber setup
 and logging environment-variable changes; client tracing events remain enabled.
 
-## DNS caching
-
-Clients use the default resolver unless you opt into the shared Hickory DNS
-cache. Opted-in HTTP/1 and HTTP/2 clients share one cache per process.
-
-Opt in when constructing the HTTP wrapper. Python requires a keyword argument.
-
-```python
-wrapper = HttpClientWrapper(http_version=2, use_hickory_dns=True)
-client = PerformanceClient(base_url, api_key, client_wrapper=wrapper)
-```
-
-In Node.js, pass `new HttpClientWrapper(2, undefined, true)` as the fourth
-argument to `PerformanceClient`. In Rust, pass
-`Some(HttpClientWrapper::new_with_dns(2, None, true)?)` to `PerformanceClientCore::new`.
-Rust builds without default features must enable `hickory-dns`.
-
 ## TLS trust stores
 
 The Rust core's default `rustls` feature and the Node.js binding use a bundled
@@ -725,6 +708,14 @@ const wrapper = new HttpClientWrapper(1);
 const client1 = new PerformanceClient(baseUrl1, apiKey, 1, wrapper);
 const client2 = new PerformanceClient(baseUrl2, apiKey, 1, wrapper);
 ```
+
+#### DNS caching
+
+Opted-in HTTP/1 and HTTP/2 wrappers share one Hickory cache per process.
+Use `HttpClientWrapper(2, use_hickory_dns=True)` in Python,
+`new HttpClientWrapper(2, undefined, true)` in Node.js, or
+`HttpClientWrapper::new(2, None, true)?` in Rust. Pass `false` in Rust for the
+default resolver. Python and Node.js default to `false`.
 
 #### HTTP Proxy Support
 Route all HTTP requests through a proxy (e.g., for connection pooling with Envoy):
