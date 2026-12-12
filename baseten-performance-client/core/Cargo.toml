@@ -42,7 +42,7 @@ nonempty = { workspace = true }
 
 [features]
 hickory-dns = ["dep:hickory-resolver"]
-default = ["rustls", "auto-init-tracing"]
+default = ["rustls", "auto-init-tracing", "hickory-dns"]
 auto-init-tracing = []
 native-tls = ["reqwest/default-tls", "reqwest/native-tls-alpn", "dep:openssl"]
 rustls = ["reqwest/rustls-tls", "reqwest/rustls-tls-webpki-roots", "dep:webpki-roots"]

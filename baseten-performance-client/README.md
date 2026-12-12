@@ -31,6 +31,14 @@ their own tracing subscriber should use `default-features = false` and enable
 `rustls` (or `native-tls`) explicitly. This disables automatic subscriber setup
 and logging environment-variable changes; client tracing events remain enabled.
 
+## DNS caching
+
+Set `PERFORMANCE_CLIENT_HICKORY_DNS=1` before creating clients to share one
+Hickory DNS cache across HTTP/1 and HTTP/2 clients in the process. All other
+values use the default resolver. Standard Rust, Python, and Node.js builds
+include Hickory. Rust builds without default features must enable `hickory-dns`
+for this setting to take effect.
+
 ## TLS trust stores
 
 The Rust core's default `rustls` feature and the Node.js binding use a bundled

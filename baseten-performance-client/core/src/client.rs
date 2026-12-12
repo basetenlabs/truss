@@ -421,7 +421,7 @@ impl PerformanceClientCore {
     pub fn get_http_client(http_version: u8, proxy: Option<String>) -> Result<Client, ClientError> {
         let mut client_builder = Client::builder();
         #[cfg(feature = "hickory-dns")]
-        {
+        if std::env::var("PERFORMANCE_CLIENT_HICKORY_DNS").as_deref() == Ok("1") {
             client_builder = client_builder.dns_resolver(dns::shared()?);
         }
 
