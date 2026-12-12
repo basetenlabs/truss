@@ -850,6 +850,28 @@ def test_prepare_bis_llm_request_body_forwards_egress_restrictions(
     assert body["egress_restrictions"] == expected
 
 
+@pytest.mark.parametrize("disable_scraping", [False, True])
+def test_prepare_bis_llm_request_body_forwards_disable_scraping(
+    remote, disable_scraping
+):
+    config = TrussConfig(
+        bis_llm=BISLLM(config={"model": "test-llm"}),
+        metrics_endpoint=MetricsEndpoint(disable_scraping=disable_scraping),
+    )
+
+    body = remote._prepare_bis_llm_request_body(
+        config=config,
+        model_name="model_name",
+        model_id=None,
+        labels=None,
+        deployment_name=None,
+    )
+
+    assert body.get("metrics_endpoint") == (
+        {"disable_scraping": True} if disable_scraping else None
+    )
+
+
 @pytest.mark.parametrize(
     "secrets",
     [
@@ -1047,13 +1069,20 @@ def test_push_bis_llm_rejects_disallowed_options(
         )
 
 
-def test_push_bis_llm_rejects_metrics_endpoint(remote, mock_truss_handle):
+@pytest.mark.parametrize(
+    "metrics_endpoint",
+    [
+        MetricsEndpoint(port=8002),
+        MetricsEndpoint(path="/metrics", disable_scraping=True),
+    ],
+)
+def test_push_bis_llm_rejects_metrics_endpoint_port_and_path(
+    remote, mock_truss_handle, metrics_endpoint
+):
     mock_truss_handle.spec.config.bis_llm = BISLLM(config={"model": "x"})
-    mock_truss_handle.spec.config.metrics_endpoint = MetricsEndpoint(
-        disable_scraping=True
-    )
+    mock_truss_handle.spec.config.metrics_endpoint = metrics_endpoint
     with pytest.raises(
-        ValueError, match="metrics_endpoint cannot be set for BIS LLM models"
+        ValueError, match="Only metrics_endpoint.disable_scraping can be set"
     ):
         remote.push(
             mock_truss_handle, "model_name", mock_truss_handle.truss_dir, publish=True
