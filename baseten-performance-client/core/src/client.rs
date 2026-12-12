@@ -1213,11 +1213,46 @@ mod dns {
         .cloned()
     }
 
+    // Lowercase domains without a trailing dot. Each includes all subdomains.
+    const ABSOLUTE_DOMAINS: &[&str] = &["baseten.co"];
+
+    fn lookup_name(host: &str) -> std::borrow::Cow<'_, str> {
+        // Skip search domains even when Kubernetes sets ndots:5.
+        let lower = host.to_ascii_lowercase();
+        if ABSOLUTE_DOMAINS.iter().any(|domain| {
+            lower
+                .strip_suffix(*domain)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        }) {
+            format!("{host}.").into()
+        } else {
+            host.into()
+        }
+    }
+
+    #[test]
+    fn only_baseten_names_skip_search_domains() {
+        assert_eq!(lookup_name("baseten.co"), "baseten.co.");
+        assert_eq!(lookup_name("inference.baseten.co"), "inference.baseten.co.");
+        assert_eq!(lookup_name("model.api.BASETEN.co"), "model.api.BASETEN.co.");
+        for host in [
+            "baseten.co.",
+            "api.baseten.co.",
+            "notbaseten.co",
+            "baseten.co.test",
+            "service",
+        ] {
+            assert_eq!(lookup_name(host), host);
+        }
+    }
+
     impl Resolve for Shared {
         fn resolve(&self, name: Name) -> Resolving {
             let resolver = self.0.clone();
             Box::pin(async move {
-                let ips = resolver.lookup_ip(name.as_str()).await?;
+                let ips = resolver
+                    .lookup_ip(lookup_name(name.as_str()).as_ref())
+                    .await?;
                 Ok(Box::new(ips.into_iter().map(|ip| (ip, 0u16).into())) as Addrs)
             })
         }
