@@ -2047,6 +2047,7 @@ class TrussConfig(custom_types.ConfigModel):
         # the build context, and files are written into them. Keep them inside.
         # model_module_dir may be the truss root; _validate_model_module_dir_root
         # limits that to configs that do not load model.py.
+        assert info.field_name is not None
         return _validate_truss_relative_path(
             value, info.field_name, allow_root=info.field_name == "model_module_dir"
         )
