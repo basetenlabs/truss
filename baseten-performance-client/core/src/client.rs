@@ -1213,10 +1213,17 @@ mod dns {
         .cloned()
     }
 
+    // Lowercase domains without a trailing dot. Each includes all subdomains.
+    const ABSOLUTE_DOMAINS: &[&str] = &["baseten.co"];
+
     fn lookup_name(host: &str) -> std::borrow::Cow<'_, str> {
         // Skip search domains even when Kubernetes sets ndots:5.
         let lower = host.to_ascii_lowercase();
-        if lower == "baseten.co" || lower.ends_with(".baseten.co") {
+        if ABSOLUTE_DOMAINS.iter().any(|domain| {
+            lower
+                .strip_suffix(*domain)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        }) {
             format!("{host}.").into()
         } else {
             host.into()
