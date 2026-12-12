@@ -439,9 +439,9 @@ struct HttpClientWrapper {
 #[pymethods]
 impl HttpClientWrapper {
     #[new]
-    #[pyo3(signature = (http_version = 1, proxy = None))]
-    fn new(http_version: u8, proxy: Option<String>) -> PyResult<Self> {
-        let inner = HttpClientWrapperRs::new(http_version, proxy)
+    #[pyo3(signature = (http_version = 1, proxy = None, use_hickory_dns = false))]
+    fn new(http_version: u8, proxy: Option<String>, use_hickory_dns: bool) -> PyResult<Self> {
+        let inner = HttpClientWrapperRs::new_with_dns(http_version, proxy, use_hickory_dns)
             .map_err(PerformanceClient::convert_core_error_to_py_err)?;
         Ok(HttpClientWrapper { inner })
     }
@@ -1050,7 +1050,7 @@ fn validate_raw_batch_payloads(
 #[pymethods]
 impl PerformanceClient {
     #[new]
-    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None))]
+    #[pyo3(signature = (base_url, api_key = None, http_version = 1, client_wrapper = None, proxy = None, endpoint_pool = None, use_hickory_dns = false))]
     fn new(
         base_url: String,
         api_key: Option<&Bound<'_, PyAny>>,
@@ -1058,8 +1058,17 @@ impl PerformanceClient {
         client_wrapper: Option<HttpClientWrapper>,
         proxy: Option<String>,
         endpoint_pool: Option<&PyEndpointPool>,
+        use_hickory_dns: bool,
     ) -> PyResult<Self> {
-        let wrapper = client_wrapper.map(|w| w.inner);
+        let wrapper = match client_wrapper {
+            Some(_) if use_hickory_dns => {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "set use_hickory_dns on the supplied client_wrapper",
+                ))
+            }
+            Some(wrapper) => wrapper.inner,
+            None => HttpClientWrapper::new(http_version, proxy, use_hickory_dns)?.inner,
+        };
         let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
         let (api_key, token_provider) = match api_key {
             None => (None, None),
@@ -1078,8 +1087,8 @@ impl PerformanceClient {
             base_url,
             api_key,
             http_version,
-            wrapper,
-            proxy,
+            Some(wrapper),
+            None,
             endpoint_pool,
         )
         .map_err(Self::convert_core_error_to_py_err)?;

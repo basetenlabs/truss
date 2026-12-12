@@ -127,15 +127,25 @@ impl Deref for ClientGuard {
 
 impl HttpClientWrapper {
     pub fn new(http_version: u8, proxy: Option<String>) -> Result<Arc<Self>, ClientError> {
+        Self::new_with_dns(http_version, proxy, false)
+    }
+
+    /// Enable the shared Hickory resolver for every connection in this pool.
+    pub fn new_with_dns(
+        http_version: u8,
+        proxy: Option<String>,
+        use_hickory_dns: bool,
+    ) -> Result<Arc<Self>, ClientError> {
         let wrapper = if http_version == 2 {
             let mut pool = Vec::with_capacity(HTTP2_CLIENT_POOL_SIZE);
             for _ in 0..HTTP2_CLIENT_POOL_SIZE {
-                let client = PerformanceClientCore::get_http_client(2, proxy.clone())?;
+                let client =
+                    PerformanceClientCore::build_http_client(2, proxy.clone(), use_hickory_dns)?;
                 pool.push((Arc::new(AtomicUsize::new(0)), Arc::new(client)));
             }
             HttpClientWrapper::Http2(Arc::new(pool))
         } else {
-            let client = PerformanceClientCore::get_http_client(1, proxy)?;
+            let client = PerformanceClientCore::build_http_client(1, proxy, use_hickory_dns)?;
             HttpClientWrapper::Http1(Arc::new(client))
         };
         Ok(Arc::new(wrapper))
@@ -419,10 +429,24 @@ impl PerformanceClientCore {
     }
 
     pub fn get_http_client(http_version: u8, proxy: Option<String>) -> Result<Client, ClientError> {
+        Self::build_http_client(http_version, proxy, false)
+    }
+
+    fn build_http_client(
+        http_version: u8,
+        proxy: Option<String>,
+        use_hickory_dns: bool,
+    ) -> Result<Client, ClientError> {
         let mut client_builder = Client::builder();
-        #[cfg(feature = "hickory-dns")]
-        if std::env::var("PERFORMANCE_CLIENT_HICKORY_DNS").as_deref() == Ok("1") {
-            client_builder = client_builder.dns_resolver(dns::shared()?);
+        if use_hickory_dns {
+            #[cfg(not(feature = "hickory-dns"))]
+            return Err(ClientError::InvalidParameter(
+                "enable the hickory-dns Cargo feature".into(),
+            ));
+            #[cfg(feature = "hickory-dns")]
+            {
+                client_builder = client_builder.dns_resolver(dns::shared()?);
+            }
         }
 
         if let Some(proxy_url) = proxy {
@@ -1202,30 +1226,16 @@ mod dns {
 
     #[test]
     fn clients_share_resolver() {
-        const MODE: &str = "PERFORMANCE_CLIENT_HICKORY_DNS";
-        const CHILD: &str = "TEST_SHARED_DNS_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            let resolver = shared().unwrap();
-            let enabled = std::env::var(MODE).as_deref() == Ok("1");
-            for version in [1, 2] {
-                let before = Arc::strong_count(&resolver);
-                let _client = super::PerformanceClientCore::get_http_client(version, None).unwrap();
-                assert_eq!(Arc::strong_count(&resolver) > before, enabled);
-            }
-            return;
-        }
-
-        // Isolate the process-wide resolver and environment from parallel tests.
-        for value in [None, Some("0"), Some("1")] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child
-                .arg("client::dns::clients_share_resolver")
-                .arg("--exact");
-            child.env(CHILD, "1").env_remove(MODE);
-            if let Some(value) = value {
-                child.env(MODE, value);
-            }
-            assert!(child.status().unwrap().success(), "{MODE}={value:?}");
+        let resolver = shared().unwrap();
+        for version in [1, 2] {
+            let default = super::HttpClientWrapper::new(version, None).unwrap();
+            let before = Arc::strong_count(&resolver);
+            let cached = super::HttpClientWrapper::new_with_dns(version, None, true).unwrap();
+            assert!(Arc::strong_count(&resolver) > before);
+            drop(cached);
+            assert_eq!(Arc::strong_count(&resolver), before);
+            drop(default);
+            assert_eq!(Arc::strong_count(&resolver), before);
         }
     }
 }

@@ -616,10 +616,15 @@ pub struct HttpClientWrapper {
 #[napi]
 impl HttpClientWrapper {
   #[napi(constructor)]
-  pub fn new(http_version: Option<u8>, proxy: Option<String>) -> napi::Result<Self> {
+  pub fn new(
+    http_version: Option<u8>,
+    proxy: Option<String>,
+    use_hickory_dns: Option<bool>,
+  ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
     let inner =
-      HttpClientWrapperRs::new(http_version, proxy).map_err(convert_core_error_to_napi_error)?;
+      HttpClientWrapperRs::new_with_dns(http_version, proxy, use_hickory_dns.unwrap_or(false))
+        .map_err(convert_core_error_to_napi_error)?;
     Ok(Self { inner })
   }
 }
@@ -716,9 +721,18 @@ impl PerformanceClient {
       ts_arg_type = "{ accessToken(options: { signal?: AbortSignal; refusedToken?: string }): Promise<{ token: string }> }"
     )]
     credentials: Option<Object>,
+    use_hickory_dns: Option<bool>,
   ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
-    let wrapper = client_wrapper.map(|c| Arc::clone(&c.inner));
+    let wrapper = match client_wrapper {
+      Some(_) if use_hickory_dns == Some(true) => {
+        return Err(create_napi_error(
+          "set useHickoryDns on the supplied clientWrapper",
+        ))
+      }
+      Some(wrapper) => Arc::clone(&wrapper.inner),
+      None => HttpClientWrapper::new(Some(http_version), proxy, use_hickory_dns)?.inner,
+    };
     let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
     let core_client = match credentials {
       Some(_) if api_key.is_some() => {
@@ -730,16 +744,16 @@ impl PerformanceClient {
         base_url,
         Arc::new(JsCredentials::new(&env, credentials)?),
         http_version,
-        wrapper,
-        proxy,
+        Some(wrapper),
+        None,
         endpoint_pool,
       ),
       None => PerformanceClientCore::new(
         base_url,
         api_key,
         http_version,
-        wrapper,
-        proxy,
+        Some(wrapper),
+        None,
         endpoint_pool,
       ),
     }
