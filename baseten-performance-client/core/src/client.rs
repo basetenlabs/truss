@@ -441,7 +441,7 @@ impl PerformanceClientCore {
             ));
             #[cfg(feature = "hickory-dns")]
             {
-                client_builder = client_builder.dns_resolver(dns::shared()?);
+                client_builder = client_builder.dns_resolver(hickory::shared()?);
             }
         } else {
             client_builder = client_builder.dns_resolver(Arc::new(dns::System));
@@ -1189,48 +1189,12 @@ impl PerformanceClientCore {
 }
 
 mod dns {
-    #[cfg(feature = "hickory-dns")]
-    use super::ClientError;
-    #[cfg(feature = "hickory-dns")]
-    use hickory_resolver::{config::LookupIpStrategy, TokioResolver};
-    #[cfg(feature = "hickory-dns")]
-    use once_cell::sync::OnceCell;
     use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-    #[cfg(feature = "hickory-dns")]
-    use std::sync::Arc;
 
-    #[cfg(feature = "hickory-dns")]
-    pub(super) struct Shared(TokioResolver);
-
-    #[cfg(feature = "hickory-dns")]
-    pub(super) fn shared() -> Result<Arc<Shared>, ClientError> {
-        static DNS: OnceCell<Arc<Shared>> = OnceCell::new();
-        DNS.get_or_try_init(|| {
-            let mut builder = TokioResolver::builder_tokio()
-                .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
-            let options = builder.options_mut();
-            options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-            // Bound the process-wide cache to the capacity tested under fanout.
-            options.cache_size = 1024;
-            let resolver = builder
-                .build()
-                .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
-            Ok(Arc::new(Shared(resolver)))
-        })
-        .cloned()
-    }
-
-    fn lookup_name(host: &str) -> std::borrow::Cow<'_, str> {
-        // Skip Kubernetes search suffixes only for public inference hosts.
-        let dedicated = host.split_once('.').is_some_and(|(label, domain)| {
-            domain.eq_ignore_ascii_case("api.baseten.co")
-                && label.split_once('-').is_some_and(|(kind, id)| {
-                    !id.is_empty()
-                        && (kind.eq_ignore_ascii_case("model")
-                            || kind.eq_ignore_ascii_case("chain"))
-                })
-        });
-        if dedicated || host.eq_ignore_ascii_case("inference.baseten.co") {
+    pub(super) fn lookup_name(host: &str) -> std::borrow::Cow<'_, str> {
+        // Skip search suffixes without changing HTTP authority or TLS SNI.
+        let domain = host.to_ascii_lowercase();
+        if domain == "baseten.co" || domain.ends_with(".baseten.co") {
             format!("{host}.").into()
         } else {
             host.into()
@@ -1250,42 +1214,66 @@ mod dns {
     }
 
     #[test]
-    fn only_inference_hosts_skip_search_domains() {
+    fn only_baseten_hosts_skip_search_domains() {
         for host in [
-            "model-abc.api.baseten.co",
-            "CHAIN-abc-prod.api.BASETEN.co",
+            "baseten.co",
+            "app.baseten.co",
+            "model-abc.api.BASETEN.co",
             "inference.baseten.co",
         ] {
             assert_eq!(lookup_name(host), format!("{host}."));
         }
         for host in [
-            "baseten.co",
-            "app.baseten.co",
-            "api.baseten.co",
-            "model-.api.baseten.co",
-            "model-a.api.baseten.co.",
-            "model-a.api.baseten.co.test",
-            "chain-x.foo.api.baseten.co",
+            "baseten.co.",
+            "api.baseten.co.",
+            "notbaseten.co",
+            "baseten.co.test",
             "service",
         ] {
             assert_eq!(lookup_name(host), host);
         }
     }
+}
 
-    #[cfg(feature = "hickory-dns")]
+#[cfg(feature = "hickory-dns")]
+mod hickory {
+    use super::ClientError;
+    use hickory_resolver::{config::LookupIpStrategy, TokioResolver};
+    use once_cell::sync::OnceCell;
+    use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+    use std::sync::Arc;
+
+    pub(super) struct Shared(TokioResolver);
+
+    pub(super) fn shared() -> Result<Arc<Shared>, ClientError> {
+        static DNS: OnceCell<Arc<Shared>> = OnceCell::new();
+        DNS.get_or_try_init(|| {
+            let mut builder = TokioResolver::builder_tokio()
+                .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
+            let options = builder.options_mut();
+            options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+            // Bound the process-wide cache to the capacity tested under fanout.
+            options.cache_size = 1024;
+            let resolver = builder
+                .build()
+                .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
+            Ok(Arc::new(Shared(resolver)))
+        })
+        .cloned()
+    }
+
     impl Resolve for Shared {
         fn resolve(&self, name: Name) -> Resolving {
             let resolver = self.0.clone();
             Box::pin(async move {
                 let ips = resolver
-                    .lookup_ip(lookup_name(name.as_str()).as_ref())
+                    .lookup_ip(super::dns::lookup_name(name.as_str()).as_ref())
                     .await?;
                 Ok(Box::new(ips.into_iter().map(|ip| (ip, 0u16).into())) as Addrs)
             })
         }
     }
 
-    #[cfg(feature = "hickory-dns")]
     #[test]
     fn clients_share_resolver() {
         let resolver = shared().unwrap();
