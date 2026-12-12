@@ -724,6 +724,15 @@ impl PerformanceClient {
     use_hickory_dns: Option<bool>,
   ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
+    let credentials = match credentials {
+      Some(_) if api_key.is_some() => {
+        return Err(create_napi_error(
+          "pass either apiKey or credentials, not both",
+        ));
+      }
+      Some(credentials) => Some(JsCredentials::new(&env, credentials)?),
+      None => None,
+    };
     let wrapper = match client_wrapper {
       Some(_) if use_hickory_dns == Some(true) => {
         return Err(create_napi_error(
@@ -735,14 +744,9 @@ impl PerformanceClient {
     };
     let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
     let core_client = match credentials {
-      Some(_) if api_key.is_some() => {
-        return Err(create_napi_error(
-          "pass either apiKey or credentials, not both",
-        ));
-      }
       Some(credentials) => PerformanceClientCore::new_with_token_provider(
         base_url,
-        Arc::new(JsCredentials::new(&env, credentials)?),
+        Arc::new(credentials),
         http_version,
         Some(wrapper),
         None,

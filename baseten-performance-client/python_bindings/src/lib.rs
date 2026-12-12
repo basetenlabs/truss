@@ -1060,16 +1060,6 @@ impl PerformanceClient {
         endpoint_pool: Option<&PyEndpointPool>,
         use_hickory_dns: bool,
     ) -> PyResult<Self> {
-        let wrapper = match client_wrapper {
-            Some(_) if use_hickory_dns => {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "set use_hickory_dns on the supplied client_wrapper",
-                ))
-            }
-            Some(wrapper) => wrapper.inner,
-            None => HttpClientWrapper::new(http_version, proxy, use_hickory_dns)?.inner,
-        };
-        let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
         let (api_key, token_provider) = match api_key {
             None => (None, None),
             Some(key) if key.is_instance_of::<PyString>() => (Some(key.extract()?), None),
@@ -1083,6 +1073,16 @@ impl PerformanceClient {
             }
             Some(_) => return Err(PyTypeError::new_err("api_key must be a string or callable")),
         };
+        let wrapper = match client_wrapper {
+            Some(_) if use_hickory_dns => {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "set use_hickory_dns on the supplied client_wrapper",
+                ))
+            }
+            Some(wrapper) => wrapper.inner,
+            None => HttpClientWrapper::new(http_version, proxy, use_hickory_dns)?.inner,
+        };
+        let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
         let core_client = PerformanceClientCore::new(
             base_url,
             api_key,
