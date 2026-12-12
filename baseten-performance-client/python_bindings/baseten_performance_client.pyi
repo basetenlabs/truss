@@ -467,6 +467,7 @@ class HttpClientWrapper:
         self,
         http_version: builtins.int = 1,
         proxy: typing.Optional[builtins.str] = None,
+        *,
         use_hickory_dns: builtins.bool = False,
     ) -> None:
         """
@@ -564,7 +565,6 @@ class PerformanceClient:
         client_wrapper: typing.Optional[HttpClientWrapper] = None,
         proxy: typing.Optional[builtins.str] = None,
         endpoint_pool: typing.Optional[EndpointPool] = None,
-        use_hickory_dns: builtins.bool = False,
     ) -> None:
         """
         Initialize the sync client with the API base URL and optional API key.
@@ -579,7 +579,6 @@ class PerformanceClient:
             client_wrapper: Optional HttpClientWrapper instance to reuse connection pooling
                 across multiple PerformanceClient instances.
             proxy: Optional proxy URL to route all HTTP requests through (e.g., "http://proxy:8080").
-            use_hickory_dns: Share the Hickory DNS cache. With a client_wrapper, set this on the wrapper instead.
             endpoint_pool: Optional EndpointPool for weighted endpoint routing and background health checks.
 
         Example:

@@ -36,14 +36,17 @@ and logging environment-variable changes; client tracing events remain enabled.
 Clients use the default resolver unless you opt into the shared Hickory DNS
 cache. Opted-in HTTP/1 and HTTP/2 clients share one cache per process.
 
-- Python: `PerformanceClient(base_url, api_key, use_hickory_dns=True)`
-- Node.js: pass `true` as the final `useHickoryDns` argument to `PerformanceClient`.
-- Rust: pass `HttpClientWrapper::new_with_dns(2, None, true)?` to `PerformanceClientCore::new`.
-  Rust builds without default features must enable `hickory-dns`.
+Opt in when constructing the HTTP wrapper. Python requires a keyword argument.
 
-When supplying a wrapper, configure DNS on the wrapper instead of the client.
-Use `HttpClientWrapper(http_version=2, use_hickory_dns=True)` in Python or
-`new HttpClientWrapper(2, undefined, true)` in Node.js.
+```python
+wrapper = HttpClientWrapper(http_version=2, use_hickory_dns=True)
+client = PerformanceClient(base_url, api_key, client_wrapper=wrapper)
+```
+
+In Node.js, pass `new HttpClientWrapper(2, undefined, true)` as the fourth
+argument to `PerformanceClient`. In Rust, pass
+`Some(HttpClientWrapper::new_with_dns(2, None, true)?)` to `PerformanceClientCore::new`.
+Rust builds without default features must enable `hickory-dns`.
 
 ## TLS trust stores
 

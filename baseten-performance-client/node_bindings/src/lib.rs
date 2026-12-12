@@ -721,43 +721,30 @@ impl PerformanceClient {
       ts_arg_type = "{ accessToken(options: { signal?: AbortSignal; refusedToken?: string }): Promise<{ token: string }> }"
     )]
     credentials: Option<Object>,
-    use_hickory_dns: Option<bool>,
   ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
-    let credentials = match credentials {
+    let wrapper = client_wrapper.map(|c| Arc::clone(&c.inner));
+    let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
+    let core_client = match credentials {
       Some(_) if api_key.is_some() => {
         return Err(create_napi_error(
           "pass either apiKey or credentials, not both",
         ));
       }
-      Some(credentials) => Some(JsCredentials::new(&env, credentials)?),
-      None => None,
-    };
-    let wrapper = match client_wrapper {
-      Some(_) if use_hickory_dns == Some(true) => {
-        return Err(create_napi_error(
-          "set useHickoryDns on the supplied clientWrapper",
-        ))
-      }
-      Some(wrapper) => Arc::clone(&wrapper.inner),
-      None => HttpClientWrapper::new(Some(http_version), proxy, use_hickory_dns)?.inner,
-    };
-    let endpoint_pool = endpoint_pool.map(|pool| Arc::clone(&pool.inner));
-    let core_client = match credentials {
       Some(credentials) => PerformanceClientCore::new_with_token_provider(
         base_url,
-        Arc::new(credentials),
+        Arc::new(JsCredentials::new(&env, credentials)?),
         http_version,
-        Some(wrapper),
-        None,
+        wrapper,
+        proxy,
         endpoint_pool,
       ),
       None => PerformanceClientCore::new(
         base_url,
         api_key,
         http_version,
-        Some(wrapper),
-        None,
+        wrapper,
+        proxy,
         endpoint_pool,
       ),
     }

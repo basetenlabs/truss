@@ -204,6 +204,17 @@ def test_http_client_wrapper_initialization():
     assert wrapper2 is not None
 
 
+def test_hickory_dns_is_wrapper_keyword_only():
+    from baseten_performance_client import HttpClientWrapper
+
+    wrapper = HttpClientWrapper(2, None, use_hickory_dns=True)
+    PerformanceClient("https://example.com", "key", client_wrapper=wrapper)
+    with pytest.raises(TypeError):
+        HttpClientWrapper(2, None, True)
+    with pytest.raises(TypeError):
+        PerformanceClient("https://example.com", "key", use_hickory_dns=True)
+
+
 def test_performance_client_with_http_client_wrapper():
     """Test that PerformanceClient can be initialized with an HttpClientWrapper."""
     from baseten_performance_client import HttpClientWrapper, PerformanceClient
