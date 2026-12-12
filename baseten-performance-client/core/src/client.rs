@@ -1213,11 +1213,38 @@ mod dns {
         .cloned()
     }
 
+    fn lookup_name(host: &str) -> std::borrow::Cow<'_, str> {
+        // Skip search domains even when Kubernetes sets ndots:5.
+        let lower = host.to_ascii_lowercase();
+        if lower == "baseten.co" || lower.ends_with(".baseten.co") {
+            format!("{host}.").into()
+        } else {
+            host.into()
+        }
+    }
+
+    #[test]
+    fn only_baseten_names_skip_search_domains() {
+        assert_eq!(lookup_name("baseten.co"), "baseten.co.");
+        assert_eq!(lookup_name("model.api.BASETEN.co"), "model.api.BASETEN.co.");
+        for host in [
+            "baseten.co.",
+            "api.baseten.co.",
+            "notbaseten.co",
+            "baseten.co.test",
+            "service",
+        ] {
+            assert_eq!(lookup_name(host), host);
+        }
+    }
+
     impl Resolve for Shared {
         fn resolve(&self, name: Name) -> Resolving {
             let resolver = self.0.clone();
             Box::pin(async move {
-                let ips = resolver.lookup_ip(name.as_str()).await?;
+                let ips = resolver
+                    .lookup_ip(lookup_name(name.as_str()).as_ref())
+                    .await?;
                 Ok(Box::new(ips.into_iter().map(|ip| (ip, 0u16).into())) as Addrs)
             })
         }
