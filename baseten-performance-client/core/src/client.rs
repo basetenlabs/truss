@@ -1207,9 +1207,12 @@ mod dns {
                 .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
             let options = builder.options_mut();
             options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-            // The default 32 entries churn during fanout with A and AAAA lookups.
+            // Bound the process-wide cache to the capacity tested under fanout.
             options.cache_size = 1024;
-            Ok(Arc::new(Shared(builder.build())))
+            let resolver = builder
+                .build()
+                .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
+            Ok(Arc::new(Shared(resolver)))
         })
         .cloned()
     }
