@@ -1202,6 +1202,30 @@ mod dns {
 
     #[test]
     fn clients_share_resolver() {
-        assert!(Arc::ptr_eq(&shared().unwrap(), &shared().unwrap()));
+        const MODE: &str = "PERFORMANCE_CLIENT_HICKORY_DNS";
+        const CHILD: &str = "TEST_SHARED_DNS_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let resolver = shared().unwrap();
+            let enabled = std::env::var(MODE).as_deref() == Ok("1");
+            for version in [1, 2] {
+                let before = Arc::strong_count(&resolver);
+                let _client = super::PerformanceClientCore::get_http_client(version, None).unwrap();
+                assert_eq!(Arc::strong_count(&resolver) > before, enabled);
+            }
+            return;
+        }
+
+        // Isolate the process-wide resolver and environment from parallel tests.
+        for value in [None, Some("0"), Some("1")] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .arg("client::dns::clients_share_resolver")
+                .arg("--exact");
+            child.env(CHILD, "1").env_remove(MODE);
+            if let Some(value) = value {
+                child.env(MODE, value);
+            }
+            assert!(child.status().unwrap().success(), "{MODE}={value:?}");
+        }
     }
 }
