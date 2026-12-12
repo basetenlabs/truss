@@ -441,10 +441,8 @@ impl PerformanceClientCore {
             ));
             #[cfg(feature = "hickory-dns")]
             {
-                client_builder = client_builder.dns_resolver(hickory::shared()?);
+                client_builder = client_builder.dns_resolver(dns::shared()?);
             }
-        } else {
-            client_builder = client_builder.dns_resolver(Arc::new(dns::System));
         }
 
         if let Some(proxy_url) = proxy {
@@ -1188,55 +1186,8 @@ impl PerformanceClientCore {
     }
 }
 
-mod dns {
-    use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-
-    pub(super) fn lookup_name(host: &str) -> std::borrow::Cow<'_, str> {
-        // Skip search suffixes without changing HTTP authority or TLS SNI.
-        let domain = host.to_ascii_lowercase();
-        if domain == "baseten.co" || domain.ends_with(".baseten.co") {
-            format!("{host}.").into()
-        } else {
-            host.into()
-        }
-    }
-
-    pub(super) struct System;
-
-    impl Resolve for System {
-        fn resolve(&self, name: Name) -> Resolving {
-            Box::pin(async move {
-                let host = lookup_name(name.as_str());
-                let addresses = tokio::net::lookup_host((host.into_owned(), 0)).await?;
-                Ok(Box::new(addresses) as Addrs)
-            })
-        }
-    }
-
-    #[test]
-    fn only_baseten_hosts_skip_search_domains() {
-        for host in [
-            "baseten.co",
-            "app.baseten.co",
-            "model-abc.api.BASETEN.co",
-            "inference.baseten.co",
-        ] {
-            assert_eq!(lookup_name(host), format!("{host}."));
-        }
-        for host in [
-            "baseten.co.",
-            "api.baseten.co.",
-            "notbaseten.co",
-            "baseten.co.test",
-            "service",
-        ] {
-            assert_eq!(lookup_name(host), host);
-        }
-    }
-}
-
 #[cfg(feature = "hickory-dns")]
-mod hickory {
+mod dns {
     use super::ClientError;
     use hickory_resolver::{config::LookupIpStrategy, TokioResolver};
     use once_cell::sync::OnceCell;
@@ -1262,12 +1213,38 @@ mod hickory {
         .cloned()
     }
 
+    fn lookup_name(host: &str) -> std::borrow::Cow<'_, str> {
+        // Skip search domains even when Kubernetes sets ndots:5.
+        let lower = host.to_ascii_lowercase();
+        if lower == "baseten.co" || lower.ends_with(".baseten.co") {
+            format!("{host}.").into()
+        } else {
+            host.into()
+        }
+    }
+
+    #[test]
+    fn only_baseten_names_skip_search_domains() {
+        assert_eq!(lookup_name("baseten.co"), "baseten.co.");
+        assert_eq!(lookup_name("inference.baseten.co"), "inference.baseten.co.");
+        assert_eq!(lookup_name("model.api.BASETEN.co"), "model.api.BASETEN.co.");
+        for host in [
+            "baseten.co.",
+            "api.baseten.co.",
+            "notbaseten.co",
+            "baseten.co.test",
+            "service",
+        ] {
+            assert_eq!(lookup_name(host), host);
+        }
+    }
+
     impl Resolve for Shared {
         fn resolve(&self, name: Name) -> Resolving {
             let resolver = self.0.clone();
             Box::pin(async move {
                 let ips = resolver
-                    .lookup_ip(super::dns::lookup_name(name.as_str()).as_ref())
+                    .lookup_ip(lookup_name(name.as_str()).as_ref())
                     .await?;
                 Ok(Box::new(ips.into_iter().map(|ip| (ip, 0u16).into())) as Addrs)
             })
