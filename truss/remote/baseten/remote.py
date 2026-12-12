@@ -376,6 +376,11 @@ class BasetenRemote(TrussRemote):
             body["egress_restrictions"] = config.runtime.egress_restrictions.model_dump(
                 exclude_none=True
             )
+        if (
+            config.metrics_endpoint is not None
+            and config.metrics_endpoint.disable_scraping
+        ):
+            body["metrics_endpoint"] = {"disable_scraping": True}
 
         if config.bis_llm:
             if config.bis_llm.version:
@@ -429,9 +434,15 @@ class BasetenRemote(TrussRemote):
                 environment=environment,
                 deploy_timeout_minutes=deploy_timeout_minutes,
             )
-            # The BIS LLM request body is built field by field and has no metrics_endpoint.
-            if config.metrics_endpoint is not None:
-                raise ValueError("metrics_endpoint cannot be set for BIS LLM models.")
+            # Baseten manages a BIS LLM model's metrics endpoint, so only the opt-out applies.
+            if config.metrics_endpoint is not None and (
+                config.metrics_endpoint.port is not None
+                or config.metrics_endpoint.path is not None
+            ):
+                raise ValueError(
+                    "Only metrics_endpoint.disable_scraping can be set for BIS LLM models; "
+                    "Baseten manages their metrics endpoint."
+                )
             self._validate_bis_llm_no_training_checkpoints(config)
 
         if truss_handle.spec.model_server != ModelServer.TrussServer:
