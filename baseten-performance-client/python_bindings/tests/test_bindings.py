@@ -6,6 +6,7 @@ from threading import Event, Thread, get_ident
 
 import pytest
 from baseten_performance_client import (
+    HttpClientWrapper,
     PerformanceClient,
     RequestProcessingPreference,
     TraceContext,
@@ -205,8 +206,6 @@ def test_http_client_wrapper_initialization():
 
 
 def test_hickory_dns_is_wrapper_keyword_only():
-    from baseten_performance_client import HttpClientWrapper
-
     wrapper = HttpClientWrapper(2, None, use_hickory_dns=True)
     PerformanceClient("https://example.com", "key", client_wrapper=wrapper)
     with pytest.raises(TypeError):
