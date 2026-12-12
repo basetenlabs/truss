@@ -420,6 +420,10 @@ impl PerformanceClientCore {
 
     pub fn get_http_client(http_version: u8, proxy: Option<String>) -> Result<Client, ClientError> {
         let mut client_builder = Client::builder();
+        #[cfg(feature = "hickory-dns")]
+        {
+            client_builder = client_builder.dns_resolver(dns::shared()?);
+        }
 
         if let Some(proxy_url) = proxy {
             client_builder = client_builder.proxy(
@@ -1159,5 +1163,45 @@ impl PerformanceClientCore {
             })
             .boxed(),
         )
+    }
+}
+
+#[cfg(feature = "hickory-dns")]
+mod dns {
+    use super::ClientError;
+    use hickory_resolver::{config::LookupIpStrategy, TokioResolver};
+    use once_cell::sync::OnceCell;
+    use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+    use std::sync::Arc;
+
+    pub(super) struct Shared(TokioResolver);
+
+    pub(super) fn shared() -> Result<Arc<Shared>, ClientError> {
+        static DNS: OnceCell<Arc<Shared>> = OnceCell::new();
+        DNS.get_or_try_init(|| {
+            let mut builder = TokioResolver::builder_tokio()
+                .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
+            let options = builder.options_mut();
+            options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+            // The default 32 entries churn during fanout with A and AAAA lookups.
+            options.cache_size = 1024;
+            Ok(Arc::new(Shared(builder.build())))
+        })
+        .cloned()
+    }
+
+    impl Resolve for Shared {
+        fn resolve(&self, name: Name) -> Resolving {
+            let resolver = self.0.clone();
+            Box::pin(async move {
+                let ips = resolver.lookup_ip(name.as_str()).await?;
+                Ok(Box::new(ips.into_iter().map(|ip| (ip, 0u16).into())) as Addrs)
+            })
+        }
+    }
+
+    #[test]
+    fn clients_share_resolver() {
+        assert!(Arc::ptr_eq(&shared().unwrap(), &shared().unwrap()));
     }
 }
