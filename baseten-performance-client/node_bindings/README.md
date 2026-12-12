@@ -486,7 +486,7 @@ new PerformanceClient(baseUrl, apiKey?, httpVersion?, clientWrapper?, proxy?, en
 - `baseUrl` (string): The base URL for the API endpoint
 - `apiKey` (string, optional): API key. If not provided, will use `BASETEN_API_KEY` or `OPENAI_API_KEY` environment variables
 - `httpVersion` (number, optional): HTTP version to use (1 for HTTP/1.1, 2 for HTTP/2). Default: 2
-- `clientWrapper` (HttpClientWrapper, optional): Custom HTTP client wrapper for advanced configuration
+- `clientWrapper` (HttpClientWrapper, optional): Custom HTTP client wrapper for advanced configuration. Use `new HttpClientWrapper(2, undefined, true)` to enable shared Hickory DNS.
 - `proxy` (string, optional): Proxy URL to route all HTTP requests through (e.g., "http://proxy:8080")
 - `endpointPool` (EndpointPool, optional): Weighted endpoint routing with background health checks
 - `credentials` (object, optional): Has `accessToken(options)` resolving to `{ token }`, like `WorkloadIdentityCredentials` from `@basetenlabs/client`, for short-lived tokens. Cannot be combined with `apiKey`. See [Short-lived Tokens](#short-lived-tokens)
