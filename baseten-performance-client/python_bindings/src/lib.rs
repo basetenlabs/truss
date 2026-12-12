@@ -439,9 +439,9 @@ struct HttpClientWrapper {
 #[pymethods]
 impl HttpClientWrapper {
     #[new]
-    #[pyo3(signature = (http_version = 1, proxy = None))]
-    fn new(http_version: u8, proxy: Option<String>) -> PyResult<Self> {
-        let inner = HttpClientWrapperRs::new(http_version, proxy)
+    #[pyo3(signature = (http_version = 1, proxy = None, *, use_hickory_dns = false))]
+    fn new(http_version: u8, proxy: Option<String>, use_hickory_dns: bool) -> PyResult<Self> {
+        let inner = HttpClientWrapperRs::new_with_dns(http_version, proxy, use_hickory_dns)
             .map_err(PerformanceClient::convert_core_error_to_py_err)?;
         Ok(HttpClientWrapper { inner })
     }

@@ -127,15 +127,25 @@ impl Deref for ClientGuard {
 
 impl HttpClientWrapper {
     pub fn new(http_version: u8, proxy: Option<String>) -> Result<Arc<Self>, ClientError> {
+        Self::new_with_dns(http_version, proxy, false)
+    }
+
+    /// Enable the shared Hickory resolver for every connection in this pool.
+    pub fn new_with_dns(
+        http_version: u8,
+        proxy: Option<String>,
+        use_hickory_dns: bool,
+    ) -> Result<Arc<Self>, ClientError> {
         let wrapper = if http_version == 2 {
             let mut pool = Vec::with_capacity(HTTP2_CLIENT_POOL_SIZE);
             for _ in 0..HTTP2_CLIENT_POOL_SIZE {
-                let client = PerformanceClientCore::get_http_client(2, proxy.clone())?;
+                let client =
+                    PerformanceClientCore::build_http_client(2, proxy.clone(), use_hickory_dns)?;
                 pool.push((Arc::new(AtomicUsize::new(0)), Arc::new(client)));
             }
             HttpClientWrapper::Http2(Arc::new(pool))
         } else {
-            let client = PerformanceClientCore::get_http_client(1, proxy)?;
+            let client = PerformanceClientCore::build_http_client(1, proxy, use_hickory_dns)?;
             HttpClientWrapper::Http1(Arc::new(client))
         };
         Ok(Arc::new(wrapper))
@@ -419,7 +429,25 @@ impl PerformanceClientCore {
     }
 
     pub fn get_http_client(http_version: u8, proxy: Option<String>) -> Result<Client, ClientError> {
+        Self::build_http_client(http_version, proxy, false)
+    }
+
+    fn build_http_client(
+        http_version: u8,
+        proxy: Option<String>,
+        use_hickory_dns: bool,
+    ) -> Result<Client, ClientError> {
         let mut client_builder = Client::builder();
+        if use_hickory_dns {
+            #[cfg(not(feature = "hickory-dns"))]
+            return Err(ClientError::InvalidParameter(
+                "enable the hickory-dns Cargo feature".into(),
+            ));
+            #[cfg(feature = "hickory-dns")]
+            {
+                client_builder = client_builder.dns_resolver(dns::shared()?);
+            }
+        }
 
         if let Some(proxy_url) = proxy {
             client_builder = client_builder.proxy(
@@ -1159,5 +1187,58 @@ impl PerformanceClientCore {
             })
             .boxed(),
         )
+    }
+}
+
+#[cfg(feature = "hickory-dns")]
+mod dns {
+    use super::ClientError;
+    use hickory_resolver::{config::LookupIpStrategy, TokioResolver};
+    use once_cell::sync::OnceCell;
+    use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+    use std::sync::Arc;
+
+    pub(super) struct Shared(TokioResolver);
+
+    pub(super) fn shared() -> Result<Arc<Shared>, ClientError> {
+        static DNS: OnceCell<Arc<Shared>> = OnceCell::new();
+        DNS.get_or_try_init(|| {
+            let mut builder = TokioResolver::builder_tokio()
+                .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
+            let options = builder.options_mut();
+            options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+            // Bound the process-wide cache to the capacity tested under fanout.
+            options.cache_size = 1024;
+            let resolver = builder
+                .build()
+                .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
+            Ok(Arc::new(Shared(resolver)))
+        })
+        .cloned()
+    }
+
+    impl Resolve for Shared {
+        fn resolve(&self, name: Name) -> Resolving {
+            let resolver = self.0.clone();
+            Box::pin(async move {
+                let ips = resolver.lookup_ip(name.as_str()).await?;
+                Ok(Box::new(ips.into_iter().map(|ip| (ip, 0u16).into())) as Addrs)
+            })
+        }
+    }
+
+    #[test]
+    fn clients_share_resolver() {
+        let resolver = shared().unwrap();
+        for version in [1, 2] {
+            let default = super::HttpClientWrapper::new(version, None).unwrap();
+            let before = Arc::strong_count(&resolver);
+            let cached = super::HttpClientWrapper::new_with_dns(version, None, true).unwrap();
+            assert!(Arc::strong_count(&resolver) > before);
+            drop(cached);
+            assert_eq!(Arc::strong_count(&resolver), before);
+            drop(default);
+            assert_eq!(Arc::strong_count(&resolver), before);
+        }
     }
 }

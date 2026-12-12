@@ -8,7 +8,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 async-trait = "0.1"
-baseten_performance_client_core = { path = "../core", default-features = false, features = ["rustls"] }
+baseten_performance_client_core = { path = "../core", default-features = false, features = ["rustls", "hickory-dns"] }
 napi = { version = "3.16.3", features = ["napi4", "serde-json", "tokio_rt"] }
 napi-derive = "3.7"
 serde = { workspace = true }

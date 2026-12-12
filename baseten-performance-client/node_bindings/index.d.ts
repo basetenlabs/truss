@@ -32,7 +32,7 @@ export declare class EndpointPool {
 }
 
 export declare class HttpClientWrapper {
-  constructor(httpVersion?: number | undefined | null, proxy?: string | undefined | null)
+  constructor(httpVersion?: number | undefined | null, proxy?: string | undefined | null, useHickoryDns?: boolean | undefined | null)
 }
 
 export declare class PerformanceClient {
