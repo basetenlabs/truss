@@ -87,6 +87,7 @@ def build_workstation_project(
     checkpoint_from_job: Optional[str] = None,
     spot: bool = False,
     persistent_home: bool = False,
+    rdma: bool = False,
 ) -> TrainingProject:
     accel_enum = truss_config.Accelerator(accelerator)
 
@@ -98,6 +99,7 @@ def build_workstation_project(
         availability_model=AvailabilityModel.SPOT
         if spot
         else AvailabilityModel.STANDARD,
+        fabric=truss_config.FabricRequirement(use_rdma=True) if rdma else None,
     )
 
     load_checkpoint_config = None

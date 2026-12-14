@@ -215,6 +215,22 @@ class TestComputeAvailabilityModel:
             Compute(availability_model="on_demand")
 
 
+class TestComputeFabric:
+    def test_omitted_when_unset(self):
+        assert Compute().fabric is None
+        assert "fabric" not in Compute().model_dump()
+
+    def test_use_rdma_serializes_under_fabric(self):
+        dumped = Compute(
+            fabric=truss_config.FabricRequirement(use_rdma=True)
+        ).model_dump()
+        assert dumped["fabric"] == {"use_rdma": True}
+
+    def test_preferences_rejected(self):
+        with pytest.raises(ValidationError, match="preferences"):
+            Compute(fabric=truss_config.FabricRequirement(preferences=["infiniband"]))
+
+
 def test_aws_oidc_docker_auth_serializes_in_training_image():
     image = Image(
         base_image="123456789012.dkr.ecr.us-west-2.amazonaws.com/training:latest",
