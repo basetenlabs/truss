@@ -31,7 +31,7 @@ jobs:
       NAME: truss-transfer-cli-${{ github.ref_name }}-linux-${{ matrix.target }}
     steps:
       - name: Checkout Code
-        uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
 
       - name: Install musl-tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools libssl-dev libatomic-ops-dev
@@ -65,7 +65,7 @@ jobs:
           fi
 
       - name: Upload CLI to GitHub Release
-        uses: chainguard-actions/softprops-action-gh-release@b42eabd8e3a3ea584a56ea240e20bee8991643bd # v2.6.2
+        uses: chainguard-actions/softprops-action-gh-release@cd427f2d4ed7807a5d2de870a3e8aa97d9798ee9 # v3.0.6
         with:
           files: truss-transfer/dist/cli/truss-transfer-cli-*
         env:
