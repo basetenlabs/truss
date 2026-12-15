@@ -86,7 +86,7 @@ def test_training_bdn_rejects_unsupported_options(config):
         TrainingJob(image=Image(base_image="python:3.12"), bdn=BDNConfig(**config))
 
 
-@pytest.mark.parametrize("count", [32, 33])
+@pytest.mark.parametrize("count", [128, 129])
 def test_training_bdn_mount_limit(count):
     config = BDNConfig(
         mounts=[
@@ -94,8 +94,8 @@ def test_training_bdn_mount_limit(count):
             for i in range(count)
         ]
     )
-    if count == 33:
-        with pytest.raises(ValidationError, match="at most 32"):
+    if count == 129:
+        with pytest.raises(ValidationError, match="at most 128"):
             TrainingJob(image=Image(base_image="python:3.12"), bdn=config)
     else:
         assert (

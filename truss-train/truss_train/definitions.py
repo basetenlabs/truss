@@ -9,6 +9,8 @@ from truss.base import constants, custom_types, truss_config
 
 DEFAULT_LORA_RANK = 16
 DEFAULT_INTERACTIVE_SESSION_TIMEOUT_MINUTES = 8 * 60
+# Client-side copy for early feedback; the Baseten API enforces the real limit.
+MAX_TRAINING_BDN_MOUNTS = 128
 
 
 class ModelWeightsFormat(str, enum.Enum):
@@ -334,8 +336,10 @@ class TrainingJob(custom_types.SafeModelNoExtra):
             raise ValueError(
                 "BDN access grants and hot-loading are not supported for training jobs"
             )
-        if len(self.bdn.mounts) > 32:
-            raise ValueError("Training jobs support at most 32 BDN mounts")
+        if len(self.bdn.mounts) > MAX_TRAINING_BDN_MOUNTS:
+            raise ValueError(
+                f"Training jobs support at most {MAX_TRAINING_BDN_MOUNTS} BDN mounts"
+            )
         paths = [mount.path for mount in self.bdn.mounts]
         for index, path in enumerate(paths):
             for other in paths[:index]:
