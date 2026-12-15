@@ -1404,8 +1404,13 @@ def _print_exec_json(
     default=True,
     help=(
         "Set BASETEN_API_KEY in the job from a per-team secret, creating the key on "
-        "first use. Pass --no-api-key for a job that should carry no credential."
+        "first use. Pass --no-api-key to skip key provisioning."
     ),
+)
+@click.option(
+    "--runtime-oidc",
+    is_flag=True,
+    help="Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container.",
 )
 @click.option(
     "--ssh/--no-ssh",
@@ -1460,6 +1465,7 @@ def exec_loops_command(
     secrets: tuple[str, ...],
     output_format: str,
     api_key: bool,
+    runtime_oidc: bool,
     enable_ssh: bool,
     with_uv: bool,
     remote: Optional[str],
@@ -1475,8 +1481,12 @@ def exec_loops_command(
         truss loops exec -- python my_client.py
 
     START_COMMAND always runs last and verbatim. BASETEN_API_KEY is provided from a
-    per-team secret unless you set it yourself; pass --with-uv to get uv in the job
-    image. SSH into the job is available on demand unless --no-ssh is passed.
+    per-team secret by default. To use workload identity, pass --runtime-oidc with
+    --no-api-key and set BASETEN_TRUST_RULE_ID via --env. In the job script, use the
+    rule ID and the token file path from B10_OIDC_TOKEN_PATH to construct
+    WorkloadIdentityCredentials.
+    Pass --with-uv to get uv in the job image. SSH into the job is available on demand
+    unless --no-ssh is passed.
     """
     as_json = output_format == "json"
 
@@ -1536,11 +1546,19 @@ def exec_loops_command(
                 f"secret [cyan]{escape(api_key_secret.name)}[/cyan]."
             )
         else:
+            if runtime_oidc:
+                hint = (
+                    "If using workload identity, pass `--no-api-key` to skip "
+                    "provisioning and configure your client with workload identity credentials."
+                )
+            else:
+                hint = (
+                    f"Pass `--secret {BASETEN_API_KEY_ENV_VAR}=<secret-name>` if the "
+                    "command calls the Baseten API."
+                )
             console.print(
                 f"Warning: could not provision a team Baseten API key, so "
-                f"{BASETEN_API_KEY_ENV_VAR} will not be set in the job. Pass "
-                f"`--secret {BASETEN_API_KEY_ENV_VAR}=<secret-name>` if the command "
-                "calls the Baseten API.",
+                f"{BASETEN_API_KEY_ENV_VAR} will not be set in the job. {hint}",
                 style="yellow",
             )
 
@@ -1562,6 +1580,7 @@ def exec_loops_command(
         environment_variables=environment_variables,
         enable_cache=True,
         enable_ssh=enable_ssh,
+        runtime_oidc_enabled=runtime_oidc,
     )
 
     compute_str = (

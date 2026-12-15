@@ -33,6 +33,17 @@ def gather(truss_path: Path) -> Path:
     packages_dir_path_in_shadow = (
         shadow_truss_path / handle.spec.config.bundled_packages_dir
     )
+    # Config validation rejects `..` and absolute paths, but check the resolved
+    # destination too, so nothing is copied outside the shadow truss whatever
+    # the config or the copied tree contains.
+    resolved_shadow_truss_path = shadow_truss_path.resolve()
+    if not packages_dir_path_in_shadow.resolve().is_relative_to(
+        resolved_shadow_truss_path
+    ):
+        raise ValueError(
+            "`bundled_packages_dir` resolves outside the truss directory: "
+            f"{handle.spec.config.bundled_packages_dir!r}"
+        )
     packages_dir_path_in_shadow.mkdir(exist_ok=True)
     for path in handle.spec.external_package_dirs_paths:
         if not path.is_dir():

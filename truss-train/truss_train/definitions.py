@@ -334,8 +334,6 @@ class TrainingJob(custom_types.SafeModelNoExtra):
             raise ValueError(
                 "BDN access grants and hot-loading are not supported for training jobs"
             )
-        if len(self.bdn.mounts) > 32:
-            raise ValueError("Training jobs support at most 32 BDN mounts")
         paths = [mount.path for mount in self.bdn.mounts]
         for index, path in enumerate(paths):
             for other in paths[:index]:

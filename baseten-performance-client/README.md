@@ -709,6 +709,14 @@ const client1 = new PerformanceClient(baseUrl1, apiKey, 1, wrapper);
 const client2 = new PerformanceClient(baseUrl2, apiKey, 1, wrapper);
 ```
 
+#### DNS caching
+
+Opted-in HTTP/1 and HTTP/2 wrappers share one Hickory cache per process.
+Use `HttpClientWrapper(2, use_hickory_dns=True)` in Python,
+`new HttpClientWrapper(2, undefined, true)` in Node.js, or
+`HttpClientWrapper::new(2, None, true)?` in Rust. Pass `false` in Rust for the
+default resolver. Python and Node.js default to `false`.
+
 #### HTTP Proxy Support
 Route all HTTP requests through a proxy (e.g., for connection pooling with Envoy):
 
