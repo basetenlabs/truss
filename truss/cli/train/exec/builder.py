@@ -16,6 +16,7 @@ from truss_train.definitions import (
     InteractiveSessionProvider,
     InteractiveSessionTrigger,
     Runtime,
+    RuntimeOIDC,
     SecretReference,
     TrainingJob,
     TrainingProject,
@@ -134,6 +135,7 @@ def build_exec_project(
     environment_variables: Mapping[str, Union[str, SecretReference]],
     enable_cache: bool,
     enable_ssh: bool,
+    runtime_oidc_enabled: bool,
 ) -> TrainingProject:
     """Build the training project for an exec job.
 
@@ -166,6 +168,7 @@ def build_exec_project(
             UV_CACHE_DIR_ENV_VAR: UV_CACHE_DIR,
             **environment_variables,
         },
+        oidc=RuntimeOIDC(enabled=runtime_oidc_enabled),
         cache_config=CacheConfig(enabled=True, require_cache_affinity=False)
         if enable_cache
         else None,
