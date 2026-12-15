@@ -27,8 +27,8 @@ jobs:
   test-truss-transfer:
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
-      - uses: chainguard-actions/actions-setup-python@ace3254bb5011efbd0650a7120a0441ebd1f9400 # v5.6.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
         with:
           python-version: "3.10"
       - name: Create venv
