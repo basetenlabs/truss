@@ -1,7 +1,12 @@
 import configparser
+import http.client
 import importlib.util
+import io
+import json
+import os
 import ssl
 import sys
+import time
 import urllib.error
 from unittest import mock
 
@@ -534,3 +539,190 @@ class TestTlsCertError:
             with pytest.raises(SystemExit):
                 proxy_command.api_request("https://api.baseten.co/v1/x", "key")
         assert "TLS certificate verification failed" in capsys.readouterr().err
+
+
+class _FakeResponse:
+    def __init__(self, body):
+        self._body = json.dumps(body).encode()
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class TestSignFailureReachesUser:
+    """A failed sign run must exit 0 (else OpenSSH skips the Match block and
+    fails with "Could not resolve hostname"); the proxy run then prints why."""
+
+    HOST = "training-job-abc123-0.ssh.baseten.co"
+
+    @pytest.fixture
+    def helper(self, tmp_path, monkeypatch):
+        key_dir = tmp_path / "baseten"
+        key_dir.mkdir()
+        (key_dir / "id_ed25519").write_text("private")
+        (key_dir / "id_ed25519.pub").write_text("ssh-ed25519 AAAA test")
+        trussrc = tmp_path / "trussrc"
+        trussrc.write_text(
+            "[baseten]\napi_key = k\nremote_url = https://app.baseten.co\n"
+        )
+        monkeypatch.setenv("BASETEN_SSH_DIR", str(key_dir))
+        monkeypatch.setenv("USER_TRUSSRC_PATH", str(trussrc))
+        dest = install_proxy_command_script(key_dir)
+        spec = importlib.util.spec_from_file_location("installed_proxy", dest)
+        installed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installed)
+        installed.connected = []
+        monkeypatch.setattr(
+            installed,
+            "connect_proxy",
+            lambda addr, jwt: installed.connected.append(jwt) or mock.Mock(),
+        )
+        monkeypatch.setattr(installed, "relay_selectors", lambda sock: None)
+        monkeypatch.setattr(installed, "relay_threads", lambda sock: None)
+        return installed
+
+    def _run(self, helper, argv, urlopen_effect):
+        code = 0
+        with (
+            mock.patch.object(sys, "argv", ["proxy-command.py", *argv]),
+            mock.patch.object(
+                helper.urllib.request, "urlopen", side_effect=urlopen_effect
+            ) as urlopen,
+        ):
+            try:
+                if argv[0] == "--sign":
+                    helper.main_sign()
+                else:
+                    helper.main_proxy()
+            except SystemExit as e:
+                code = e.code
+        return code, urlopen.call_count
+
+    @pytest.mark.parametrize(
+        "failure, reason",
+        [
+            pytest.param(
+                urllib.error.HTTPError(
+                    "u",
+                    400,
+                    "Bad",
+                    http.client.HTTPMessage(),
+                    io.BytesIO(b'{"error": "job not running"}'),
+                ),
+                "baseten-ssh: API error (400): job not running",
+                id="api-error",
+            ),
+            pytest.param(
+                TimeoutError("timed out"),
+                "TimeoutError: timed out",
+                id="unexpected-exception",
+            ),
+        ],
+    )
+    def test_failed_sign_exits_zero_and_proxy_prints_reason(
+        self, helper, capsys, failure, reason
+    ):
+        code, _ = self._run(helper, ["--sign", self.HOST], failure)
+        assert code == 0
+        assert capsys.readouterr().err == ""
+
+        code, api_calls = self._run(helper, [self.HOST], AssertionError("no API"))
+
+        assert code == 1
+        err = capsys.readouterr().err
+        assert err.startswith("baseten-ssh: ") and reason in err
+        assert api_calls == 0
+        assert helper.connected == []
+
+    def test_later_successful_sign_clears_saved_reason(self, helper, capsys):
+        failure = urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+        assert self._run(helper, ["--sign", self.HOST], failure)[0] == 0
+        ok = [
+            _FakeResponse({"training_jobs": [{"training_project": {"id": "p"}}]}),
+            _FakeResponse(
+                {"ssh_certificate": "cert", "jwt": "good-jwt", "proxy_address": "h:1"}
+            ),
+        ]
+        assert self._run(helper, ["--sign", self.HOST], ok)[0] == 0
+
+        code, _ = self._run(helper, [self.HOST], AssertionError("no API"))
+
+        assert code == 0
+        assert helper.connected == ["good-jwt"]
+        assert "baseten-ssh:" not in capsys.readouterr().err
+
+    OK = [
+        {"training_jobs": [{"training_project": {"id": "p"}}]},
+        {"ssh_certificate": "cert", "jwt": "good-jwt", "proxy_address": "h:1"},
+    ]
+    REFUSED = urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+    def _ok(self):
+        return [_FakeResponse(body) for body in self.OK]
+
+    def test_old_saved_reason_is_ignored(self, helper, capsys):
+        assert self._run(helper, ["--sign", self.HOST], self.REFUSED)[0] == 0
+        old = time.time() - helper.SIGN_ERROR_MAX_AGE_SECONDS - 1
+        os.utime(helper._sign_error_path(self.HOST), (old, old))
+
+        code, _ = self._run(helper, [self.HOST], self._ok())
+
+        assert code == 0
+        assert helper.connected == ["good-jwt"]
+        assert "baseten-ssh:" not in capsys.readouterr().err
+
+    def test_reason_saved_for_one_host_is_not_shown_for_another(self, helper, capsys):
+        assert self._run(helper, ["--sign", self.HOST], self.REFUSED)[0] == 0
+        other = "training-job-xyz789-0.ssh.baseten.co"
+
+        code, _ = self._run(helper, [other], self._ok())
+
+        assert code == 0
+        assert helper.connected == ["good-jwt"]
+        assert "baseten-ssh:" not in capsys.readouterr().err
+
+    def test_failed_save_still_exits_zero_and_proxy_signs_again(self, helper, capsys):
+        helper.SIGN_ERROR_DIR.write_text("")  # a plain file blocks the directory
+
+        assert self._run(helper, ["--sign", self.HOST], self.REFUSED)[0] == 0
+        assert capsys.readouterr().err == ""
+
+        code, api_calls = self._run(helper, [self.HOST], self.REFUSED)
+
+        assert code == 1
+        assert api_calls == 1
+        assert "baseten-ssh:" in capsys.readouterr().err
+
+    def test_missing_keypair_replaces_older_reason(self, helper, capsys):
+        assert self._run(helper, ["--sign", self.HOST], self.REFUSED)[0] == 0
+        for key in helper.BASETEN_SSH_DIR.glob("id_ed25519*"):
+            key.unlink()
+        assert (
+            self._run(helper, ["--sign", self.HOST], AssertionError("no API"))[0] == 0
+        )
+
+        capsys.readouterr()
+
+        code, _ = self._run(helper, [self.HOST], AssertionError("no API"))
+
+        assert code == 1
+        assert "SSH keypair not found" in capsys.readouterr().err
+
+    def test_failed_sign_drops_cached_token(self, helper, capsys):
+        parsed = helper.parse_hostname(self.HOST)
+        helper.save_jwt_cache(parsed, "old-jwt", "h:1")
+        helper.SIGN_ERROR_DIR.write_text("")  # a plain file blocks the save
+
+        assert self._run(helper, ["--sign", self.HOST], self.REFUSED)[0] == 0
+        code, api_calls = self._run(helper, [self.HOST], self.REFUSED)
+
+        assert code == 1
+        assert api_calls == 1
+        assert helper.connected == []
+        assert "baseten-ssh:" in capsys.readouterr().err

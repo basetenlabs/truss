@@ -19,7 +19,9 @@ Hostname formats:
 """
 
 import configparser
+import contextlib
 import dataclasses
+import io
 import json
 import os
 import selectors
@@ -28,6 +30,7 @@ import ssl
 import struct
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -51,6 +54,8 @@ BASETEN_SSH_DIR = Path(
 )
 TRUSSRC_PATH = Path(os.environ.get("USER_TRUSSRC_PATH", Path.home() / ".trussrc"))
 JWT_CACHE_DIR = BASETEN_SSH_DIR / ".jwt-cache"
+SIGN_ERROR_DIR = BASETEN_SSH_DIR / ".sign-errors"
+SIGN_ERROR_MAX_AGE_SECONDS = 60
 
 HOSTNAME_SUFFIX = ".ssh.baseten.co"
 HOSTNAME_PREFIX_TRAINING = "training-job-"
@@ -421,11 +426,18 @@ def _sign_for_parsed(parsed, rest_url, api_key, key_path):
         return sign_model_certificate(rest_url, api_key, parsed, public_key, key_path)
 
 
+def _sign_error_path(hostname):
+    safe = "".join(c if c.isalnum() or c in "-." else "_" for c in hostname)
+    return SIGN_ERROR_DIR / f"{safe}.txt"
+
+
 def main_sign():
     """Sign mode: called by Match exec before SSH loads identity files.
 
-    Signs the certificate, writes it to disk, and caches the JWT for
-    the ProxyCommand to use. Always exits 0 so the Match block applies.
+    Signs the certificate, writes it to disk, and caches the JWT for the
+    ProxyCommand to use. Exits 0 even on failure, because on a non-zero exit
+    OpenSSH skips the Match block and fails with "Could not resolve hostname";
+    the reason is saved instead, for proxy mode to print.
     """
     if len(sys.argv) < 3:
         error("Usage: proxy-command.py --sign <hostname>")
@@ -434,13 +446,42 @@ def main_sign():
 
     key_path = find_key_path()
     if not key_path:
-        print(
-            "baseten-ssh: SSH keypair not found. Run 'truss ssh setup' first.",
-            file=sys.stderr,
-        )
-        sys.exit(0)  # Exit 0 so Match still applies; ProxyCommand will show error too
+        reason = "baseten-ssh: SSH keypair not found. Run 'truss ssh setup' first."
+    else:
+        reason = _try_sign(hostname, key_path)
+    try:
+        path = _sign_error_path(hostname)
+        path.unlink(missing_ok=True)
+        if reason:
+            SIGN_ERROR_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(path, flags, 0o600), "w") as f:
+                f.write(reason)
+    except OSError:
+        pass  # proxy mode then signs again itself and prints the real error
+    if reason:
+        sys.exit(0)
 
+
+def _try_sign(hostname, key_path):
+    """Sign, returning None on success or the one-line failure reason."""
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr):
+            _sign(hostname, key_path)
+        return None
+    except SystemExit:  # error() already wrote the reason to stderr
+        return stderr.getvalue().strip() or "baseten-ssh: Signing failed."
+    except Exception as e:
+        detail = " ".join(str(e).split())  # keep it to one line
+        return f"baseten-ssh: Signing failed: {type(e).__name__}: {detail}"
+
+
+def _sign(hostname, key_path):
     parsed = parse_hostname(hostname)
+    # Drop the old token first, so a failed sign can't leave it for proxy mode.
+    with contextlib.suppress(OSError):
+        _jwt_cache_path(parsed).unlink(missing_ok=True)
     config = _read_trussrc()
     remote = resolve_remote(parsed.remote, config)
     api_key, remote_url = load_trussrc(remote, config)
@@ -555,6 +596,18 @@ def main_proxy():
         error("Usage: proxy-command.py <hostname>")
 
     hostname = sys.argv[1]
+
+    # Report a failure that sign mode saved for this host.
+    saved = _sign_error_path(hostname)
+    try:
+        age = time.time() - saved.stat().st_mtime
+        reason = saved.read_text().strip()
+        saved.unlink()
+    except OSError:
+        reason = None
+    if reason and age < SIGN_ERROR_MAX_AGE_SECONDS:
+        print(reason, file=sys.stderr)
+        sys.exit(1)
 
     key_path = find_key_path()
     if not key_path:
