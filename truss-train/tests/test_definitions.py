@@ -86,21 +86,15 @@ def test_training_bdn_rejects_unsupported_options(config):
         TrainingJob(image=Image(base_image="python:3.12"), bdn=BDNConfig(**config))
 
 
-@pytest.mark.parametrize("count", [128, 129])
-def test_training_bdn_mount_limit(count):
+def test_training_bdn_mount_limit_is_left_to_server():
     config = BDNConfig(
         mounts=[
-            BDNVolumeMount(source="bdn:datasets/training-data", path=f"/data/train-{i}")
-            for i in range(count)
+            BDNVolumeMount(source=f"bdn:datasets/train-{i}", path=f"/data/train-{i}")
+            for i in range(129)
         ]
     )
-    if count == 129:
-        with pytest.raises(ValidationError, match="at most 128"):
-            TrainingJob(image=Image(base_image="python:3.12"), bdn=config)
-    else:
-        assert (
-            TrainingJob(image=Image(base_image="python:3.12"), bdn=config).bdn == config
-        )
+    job = TrainingJob(image=Image(base_image="python:3.12"), bdn=config)
+    assert TrainingJob.model_validate_json(job.model_dump_json()).bdn == config
 
 
 @pytest.mark.parametrize(
