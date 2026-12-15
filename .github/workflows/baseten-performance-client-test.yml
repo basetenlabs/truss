@@ -56,12 +56,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools libssl-dev libatomic-ops-dev
 
       - name: Install Rust with musl target
-        uses: chainguard-actions/actions-rs-toolchain@373f2110a0bcee6b9753eed8510b849bfc55d020 # v1.0.7
+        uses: chainguard-actions/actions-rust-lang-setup-rust-toolchain@16b7ac9647c85f1db0d7e9dda7a9903702f4b3d2 # v2.0.1
         with:
           toolchain: stable
-          override: true
           components: rust-src
-          working-directory: baseten-performance-client
+          # Keep the old action's behaviour: no cache, warnings stay warnings.
+          cache: false
+          build-warnings: ""
 
       - name: Rust tests
         run: |
