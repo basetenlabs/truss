@@ -52,7 +52,17 @@ impl HttpClient for CollectorTransport {
         request
             .headers_mut()
             .insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        self.client.send_bytes(request).await
+        // opentelemetry-http 0.31 implements HttpClient for reqwest 0.12.
+        let mut response = self
+            .client
+            .execute(request.try_into()?)?
+            .error_for_status()?;
+        let headers = std::mem::take(response.headers_mut());
+        let mut response = http::Response::builder()
+            .status(response.status())
+            .body(response.bytes()?)?;
+        *response.headers_mut() = headers;
+        Ok(response)
     }
 }
 
@@ -95,7 +105,13 @@ fn init_tracer() -> Result<Option<(SdkTracer, CallerContext)>, String> {
     std::thread::Builder::new()
         .name("perfclient-otel-init".into())
         .spawn(move || {
-            let client = reqwest::blocking::Client::builder()
+            let client = reqwest::blocking::Client::builder();
+            #[cfg(all(feature = "rustls", not(feature = "native-tls")))]
+            let client = client.tls_backend_preconfigured(
+                crate::tls::rustls_config(&[b"h2", b"http/1.1"])
+                    .map_err(|error| error.to_string())?,
+            );
+            let client = client
                 .timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
