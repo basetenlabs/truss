@@ -14,7 +14,7 @@ categories = ["web-programming::http-client", "asynchronous"]
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace", "internal-logs"] }
 opentelemetry-otlp = { version = "0.31.1", default-features = false, features = ["http-json", "trace", "internal-logs", "gzip-http"] }
-opentelemetry-http = { version = "0.31", default-features = false, features = ["reqwest-blocking"] }
+opentelemetry-http = { version = "0.31", default-features = false }
 async-trait = "0.1"
 bytes = "1"
 http = "1"
@@ -23,8 +23,11 @@ tokio-util = "0.7"
 reqwest = { workspace = true }
 hickory-resolver = { version = "0.26.4", optional = true }
 openssl = { version = "0.10.75", features = ["vendored"], optional = true }
-# Keep the G3 distrust floor in the manifest for downstream Rust consumers too.
-webpki-roots = { version = "1.0.10", optional = true }
+# The bundled Mozilla roots, used where `tls::use_bundled_roots` says so.
+webpki-root-certs = { version = "1.0.10", optional = true }
+# reqwest's rustls has no default features; this turns on prefer-post-quantum so
+# X25519MLKEM768 is offered first.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rmp-serde = { workspace = true }
@@ -44,9 +47,15 @@ nonempty = { workspace = true }
 hickory-dns = ["dep:hickory-resolver"]
 default = ["rustls", "auto-init-tracing", "hickory-dns"]
 auto-init-tracing = []
-native-tls = ["reqwest/default-tls", "reqwest/native-tls-alpn", "dep:openssl"]
-rustls = ["reqwest/rustls-tls", "reqwest/rustls-tls-webpki-roots", "dep:webpki-roots"]
+native-tls = ["reqwest/native-tls", "dep:openssl"]
+rustls = ["reqwest/rustls", "dep:rustls", "dep:webpki-root-certs", "dep:rustls-native-certs"]
+
+# Probes the system CA certificates (see `tls::use_bundled_roots`).
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+rustls-native-certs = { version = "0.8", optional = true }
 
 [dev-dependencies]
 flate2 = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"
 axum = { version = "0.7", features = ["http2", "tokio"] }

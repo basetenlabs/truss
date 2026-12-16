@@ -9,6 +9,7 @@ pub mod errors;
 pub mod http;
 pub mod http_client;
 pub mod split_policy;
+mod tls;
 pub mod utils;
 
 // JoinSetGuard is internal only - not reexported

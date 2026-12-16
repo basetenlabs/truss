@@ -7,6 +7,7 @@ use crate::errors::ClientError;
 use crate::http::*;
 use crate::http_client::*;
 use crate::split_policy::*;
+use crate::tls::with_client_tls;
 use crate::utils::process_joinset_outcome;
 
 use futures::{stream, Stream, StreamExt};
@@ -433,7 +434,7 @@ impl PerformanceClientCore {
         proxy: Option<String>,
         use_hickory_dns: bool,
     ) -> Result<Client, ClientError> {
-        let mut client_builder = Client::builder();
+        let mut client_builder = with_client_tls!(Client::builder());
         if use_hickory_dns {
             #[cfg(not(feature = "hickory-dns"))]
             return Err(ClientError::InvalidParameter(

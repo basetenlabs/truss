@@ -68,6 +68,11 @@ jobs:
         run: |
           cd .. # outside the python bindings
           cargo test --release
+          # The workspace run above enables the reverse proxy's native-tls in the
+          # core; test the core as the Node and Python packages build it, too.
+          cargo test --release -p baseten_performance_client_core
+          cargo check --release -p baseten_performance_client_core --no-default-features --features rustls
+          cargo check --release -p baseten_performance_client_core --no-default-features --features native-tls
 
       - name: Test reverse proxy
         run: |
