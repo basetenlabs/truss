@@ -27,17 +27,17 @@ cargo add baseten_performance_client_core
 
 
 The Rust core enables `auto-init-tracing` by default. Applications that install
-their own tracing subscriber should use `default-features = false` and enable
-`rustls` (or `native-tls`) explicitly. This disables automatic subscriber setup
+their own tracing subscriber should use `default-features = false` (and
+optionally enable `hickory-dns`). This disables automatic subscriber setup
 and logging environment-variable changes; client tracing events remain enabled.
 
 ## TLS and trust stores
 
-The Node.js and Python bindings, the reverse proxy, and the Rust core's `rustls`
-feature (on by default) use rustls with the aws-lc-rs crypto provider. They
-offer the post-quantum key exchange X25519MLKEM768 first and fall back to
-X25519, P-256 or P-384 for servers that only accept a classical key exchange.
-TLS 1.2 and 1.3 are supported; TLS 1.2 needs an ECDHE cipher suite.
+The Node.js and Python bindings, the reverse proxy, and the Rust core use
+rustls with the aws-lc-rs crypto provider. They offer the post-quantum key
+exchange X25519MLKEM768 first and fall back to X25519, P-256 or P-384 for
+servers that only accept a classical key exchange. TLS 1.2 and 1.3 are
+supported; TLS 1.2 needs an ECDHE cipher suite.
 
 Certificates are verified by the operating system's verifier and trust store:
 the Keychain trust settings on macOS, the Windows certificate store, and the
@@ -56,10 +56,6 @@ replaces aws-lc-rs and its key exchange groups for this client too.
 
 Builds on the system store trust what it trusts, so keep the system CA package
 up to date (for example, to drop **emSign ECC Root CA - G3**).
-
-The optional `native-tls` Cargo feature selects reqwest's native TLS backend and
-the platform/OpenSSL trust store instead; when both `native-tls` and `rustls`
-are enabled, native TLS is used.
 
 ## Usage
 

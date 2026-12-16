@@ -1,23 +1,17 @@
 //! The client's TLS settings, applied to every reqwest client builder it makes.
 
 /// Applies the client's TLS settings to a reqwest client builder (async or blocking).
-/// With the `rustls` feature (and without `native-tls`: `rustls_client`), selects rustls
-/// explicitly, so a `reqwest/native-tls` enabled elsewhere in the build cannot switch
-/// it, and trusts the OS trust store, or the bundled Mozilla roots where
+/// Selects rustls explicitly, so a `reqwest/native-tls` enabled elsewhere in the build
+/// cannot switch it, and trusts the OS trust store, or the bundled Mozilla roots where
 /// [`use_bundled_roots`] says so.
 macro_rules! with_client_tls {
     ($builder:expr) => {{
-        let builder = $builder;
-        #[cfg(rustls_client)]
-        let builder = {
-            let builder = builder.tls_backend_rustls();
-            if $crate::tls::use_bundled_roots() {
-                builder.tls_certs_only($crate::tls::bundled_roots())
-            } else {
-                builder
-            }
-        };
-        builder
+        let builder = ($builder).tls_backend_rustls();
+        if $crate::tls::use_bundled_roots() {
+            builder.tls_certs_only($crate::tls::bundled_roots())
+        } else {
+            builder
+        }
     }};
 }
 pub(crate) use with_client_tls;
@@ -26,18 +20,12 @@ pub(crate) use with_client_tls;
 /// where the OS verifier needs a Java context that a Node process does not have, and on
 /// Linux when the system has no CA certificates. Otherwise the OS trust store is the
 /// only trust.
-#[cfg(rustls_client)]
 pub(crate) fn use_bundled_roots() -> bool {
     cfg!(target_os = "android") || system_has_no_ca_certificates()
 }
 
 /// Loads the system CA certificates as the OS verifier does, once per process.
-#[cfg(all(
-    rustls_client,
-    unix,
-    not(target_vendor = "apple"),
-    not(target_os = "android")
-))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 fn system_has_no_ca_certificates() -> bool {
     static NO_CA_CERTIFICATES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *NO_CA_CERTIFICATES.get_or_init(|| {
@@ -57,16 +45,12 @@ fn system_has_no_ca_certificates() -> bool {
 }
 
 /// macOS and Windows check the live system store, which does not fail this way.
-#[cfg(all(
-    rustls_client,
-    not(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
-))]
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
 fn system_has_no_ca_certificates() -> bool {
     false
 }
 
 /// The bundled Mozilla roots.
-#[cfg(rustls_client)]
 pub(crate) fn bundled_roots() -> Vec<reqwest::Certificate> {
     webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
@@ -74,7 +58,7 @@ pub(crate) fn bundled_roots() -> Vec<reqwest::Certificate> {
         .collect()
 }
 
-#[cfg(all(test, rustls_client))]
+#[cfg(test)]
 mod tests {
     #[test]
     fn a_client_trusting_only_the_bundled_roots_builds() {
