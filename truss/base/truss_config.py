@@ -921,7 +921,7 @@ class MetricsEndpoint(custom_types.ConfigModel):
     )
     disable_scraping: bool = pydantic.Field(
         default=False,
-        description="If true, Baseten doesn't scrape this deployment's metrics endpoint, which turns off metrics export and engine metric graphs for it.",
+        description="If true, Baseten doesn't scrape this deployment's metrics endpoint, which turns off metrics export and engine metric graphs for it. For BIS LLM models, only metrics export is turned off.",
     )
 
 
