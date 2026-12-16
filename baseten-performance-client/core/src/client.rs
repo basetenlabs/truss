@@ -434,6 +434,18 @@ impl PerformanceClientCore {
         use_hickory_dns: bool,
     ) -> Result<Client, ClientError> {
         let mut client_builder = Client::builder();
+        #[cfg(all(feature = "rustls", not(feature = "native-tls")))]
+        {
+            let protocol: &[u8] = if http_version == 2 {
+                b"h2"
+            } else {
+                b"http/1.1"
+            };
+            let tls = crate::tls::rustls_config(&[protocol]).map_err(|error| {
+                ClientError::Network(format!("Failed to create HTTP client: {error}"))
+            })?;
+            client_builder = client_builder.tls_backend_preconfigured(tls);
+        }
         if use_hickory_dns {
             #[cfg(not(feature = "hickory-dns"))]
             return Err(ClientError::InvalidParameter(

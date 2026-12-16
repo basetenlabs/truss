@@ -220,7 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_enhanced_connection_error_formatting() {
-        let client = reqwest::Client::new();
+        let client = crate::PerformanceClientCore::get_http_client(1, None).unwrap();
         let result = client.get("https://bla.notexist").send();
 
         match result.await {
@@ -254,7 +254,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_error_builder_with_customer_request_id() {
-        let client = reqwest::Client::new();
+        let client = crate::PerformanceClientCore::get_http_client(1, None).unwrap();
         let reqwest_err = match client.get("http://localhost:99999").send().await {
             Ok(_) => panic!("Expected error but got success"),
             Err(e) => e,

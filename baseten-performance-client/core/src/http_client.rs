@@ -943,7 +943,7 @@ mod tests {
             drop(permits);
         });
 
-        let client = reqwest::Client::new();
+        let client = crate::PerformanceClientCore::get_http_client(1, None).unwrap();
         let response = send_request_with_retry("/auth", &config, |url, token| {
             client.post(url).bearer_auth(token)
         })
