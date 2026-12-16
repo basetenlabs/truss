@@ -70,7 +70,8 @@ DOCKERFILE_TEMPLATE_EXPRESSION_ALLOWLIST: dict[str, list[str]] = {
         "secret",
     ],
     "JSON string inside an exec-form CMD array": [
-        "config.docker_server.start_command | tojson"
+        "config.docker_server.start_command | tojson",
+        "config.docker_server.start_command | no_build_start_command | tojson",
     ],
     "User-supplied build_commands, run as-is by design": ["command"],
 }
