@@ -7,7 +7,6 @@ use crate::errors::ClientError;
 use crate::http::*;
 use crate::http_client::*;
 use crate::split_policy::*;
-use crate::tls::with_client_tls;
 use crate::utils::process_joinset_outcome;
 
 use futures::{stream, Stream, StreamExt};
@@ -434,7 +433,19 @@ impl PerformanceClientCore {
         proxy: Option<String>,
         use_hickory_dns: bool,
     ) -> Result<Client, ClientError> {
-        let mut client_builder = with_client_tls!(Client::builder());
+        let mut client_builder = Client::builder();
+        #[cfg(all(feature = "rustls", not(feature = "native-tls")))]
+        {
+            let protocol: &[u8] = if http_version == 2 {
+                b"h2"
+            } else {
+                b"http/1.1"
+            };
+            let tls = crate::tls::rustls_config(&[protocol]).map_err(|error| {
+                ClientError::Network(format!("Failed to create HTTP client: {error}"))
+            })?;
+            client_builder = client_builder.tls_backend_preconfigured(tls);
+        }
         if use_hickory_dns {
             #[cfg(not(feature = "hickory-dns"))]
             return Err(ClientError::InvalidParameter(

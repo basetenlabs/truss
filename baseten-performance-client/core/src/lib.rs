@@ -9,6 +9,7 @@ pub mod errors;
 pub mod http;
 pub mod http_client;
 pub mod split_policy;
+#[cfg(all(feature = "rustls", not(feature = "native-tls")))]
 mod tls;
 pub mod utils;
 

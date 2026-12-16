@@ -4,7 +4,7 @@ version = "0.1.25"
 edition = "2021"
 
 [dependencies]
-baseten_performance_client_core = { path = "../core" }
+baseten_performance_client_core = { path = "../core", features = ["native-tls"] }
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
 numpy = "0.30"
 pythonize = "0.30"
