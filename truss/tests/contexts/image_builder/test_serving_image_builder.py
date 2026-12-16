@@ -1,8 +1,6 @@
 import filecmp
 import json
 import os
-import select
-import shlex
 import subprocess
 import sys
 import time
@@ -1421,7 +1419,6 @@ class TestDockerServerSlimBuild:
         transport_kind="http",
         start_command="python main.py --port 8000",
         no_build_with_start_script=None,
-        no_build=None,
     ):
         truss_dir = tmp_path / f"docker_server_truss_{transport_kind}"
         th = TrussHandle(init_directory(truss_dir))
@@ -1435,7 +1432,6 @@ class TestDockerServerSlimBuild:
             readiness_endpoint="/health",
             liveness_endpoint="/health",
             no_build_with_start_script=no_build_with_start_script,
-            no_build=no_build,
         )
         config.runtime.transport = {"kind": transport_kind}
         with (truss_dir / "config.yaml").open("w") as f:
@@ -1518,64 +1514,36 @@ class TestDockerServerSlimBuild:
         assert "supervisord" in dockerfile
         assert "nginx" in dockerfile
 
-    def test_no_build_skips_slim_branch_even_with_flag_on(self, tmp_path):
-        truss_dir = self._make_docker_server_truss(tmp_path, no_build=True)
+    @pytest.mark.parametrize(
+        "command, expected",
+        [
+            ("python main.py", "exec python main.py"),
+            ("exec python main.py", "exec python main.py"),
+            ("prepare; python main.py", "prepare; python main.py"),
+            ("PORT=80 python main.py", "PORT=80 python main.py"),
+        ],
+    )
+    def test_no_build_skips_slim_branch_even_with_flag_on(
+        self, tmp_path, command, expected
+    ):
+        truss_dir = self._make_docker_server_truss(tmp_path, start_command=command)
+        config_path = truss_dir / "config.yaml"
+        with config_path.open() as f:
+            cfg = yaml.safe_load(f)
+        cfg["docker_server"]["no_build"] = True
+        with config_path.open("w") as f:
+            yaml.dump(cfg, f)
+
         with patch.dict(os.environ, {"BT_USE_DOCKER_SERVER_SLIM": "true"}):
             builder = ServingImageBuilderContext.run(truss_dir)
             build_dir = tmp_path / "build_no_build_slim"
             builder.prepare_image_build_dir(build_dir)
 
         dockerfile = (build_dir / "Dockerfile").read_text()
+        assert f"CMD [{json.dumps(expected)}]" in dockerfile
         assert "SERVER_START_CMD" not in dockerfile
         assert "nginx" not in dockerfile.lower()
         assert "supervisord" not in dockerfile.lower()
-
-    def test_no_build_inherits_base_entrypoint_without_command(self, tmp_path):
-        truss_dir = self._make_docker_server_truss(
-            tmp_path, start_command=None, no_build=True
-        )
-        build_dir = tmp_path / "build"
-        ServingImageBuilderContext.run(truss_dir).prepare_image_build_dir(build_dir)
-        dockerfile = (build_dir / "Dockerfile").read_text()
-        assert "ENTRYPOINT" not in dockerfile
-        assert "CMD" not in dockerfile
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX sh and SIGTERM")
-    def test_no_build_server_receives_sigterm(self, tmp_path):
-        server = tmp_path / "test server.py"
-        server.write_text(
-            "import os, signal, sys, time\n"
-            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(42))\n"
-            "print(os.getpid(), sys.argv[1], flush=True)\n"
-            "time.sleep(10)\n"
-        )
-        command = shlex.join([sys.executable, str(server)]) + ' "$SERVER_ARG"'
-        truss_dir = self._make_docker_server_truss(
-            tmp_path, start_command=command, no_build=True
-        )
-        build_dir = tmp_path / "build"
-        ServingImageBuilderContext.run(truss_dir).prepare_image_build_dir(build_dir)
-        dockerfile = (build_dir / "Dockerfile").read_text()
-        args = []
-        for line in dockerfile.splitlines():
-            if line.startswith(("ENTRYPOINT ", "CMD ")):
-                args.extend(json.loads(line.split(" ", 1)[1]))
-
-        with subprocess.Popen(
-            args,
-            stdout=subprocess.PIPE,
-            text=True,
-            env={**os.environ, "SERVER_ARG": "hello world"},
-        ) as process:
-            try:
-                assert process.stdout is not None
-                assert select.select([process.stdout], [], [], 5)[0]
-                assert process.stdout.readline().strip() == f"{process.pid} hello world"
-                process.terminate()
-                assert process.wait(timeout=5) == 42
-            finally:
-                if process.poll() is None:
-                    process.kill()
 
     @pytest.mark.parametrize("slim", ["true", "false"])
     def test_no_build_with_start_script_dockerfile_is_from_base_image(

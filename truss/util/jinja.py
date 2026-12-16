@@ -53,24 +53,10 @@ _SHELL_BUILTINS = frozenset(
 
 def no_build_start_command(command: str) -> str:
     """Let a single server replace PID 1 so it receives the container's SIGTERM."""
-    # Only prefix literal executable names. A leading assignment, shell builtin
-    # or script needs the shell to keep interpreting the command.
-    line = re.sub(r"(?<!\\)\\\n", "", command).rstrip(" \t\n")
+    # Leave scripts and shell operators alone, even when they might be quoted.
+    line = re.sub(r"(?<!\\)\\\n", "", command).rstrip()
     name = re.match(r"[ \t]*([\w./+][\w./+-]*)(?=[ \t]|$)", line)
-    if not name or name[1] in _SHELL_BUILTINS or "\n" in line:
-        return command
-
-    # Inspect operators without re-quoting arguments or expanding variables.
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        if any(
-            token and all(c in lexer.punctuation_chars for c in token)
-            for token in lexer
-        ):
-            return command
-    except ValueError:
+    if not name or name[1] in _SHELL_BUILTINS or re.search(r"[\n;&|<>()]", line):
         return command
     return "exec " + command
 
