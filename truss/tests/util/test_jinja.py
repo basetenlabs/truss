@@ -7,7 +7,11 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-from truss.util.jinja import dockerfile_env_value, dockerfile_shell_value
+from truss.util.jinja import (
+    dockerfile_env_value,
+    dockerfile_shell_value,
+    no_build_start_command,
+)
 
 
 def _posix_sh_curl_argv(quote, url: str) -> tuple[list[str], bool, str]:
@@ -115,3 +119,35 @@ def test_shell_value_line_breaks_rejected_without_echoing_value(value):
     with pytest.raises(ValueError, match="line break") as exc_info:
         dockerfile_shell_value(value)
     assert "line1" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'python -m server --port "$PORT"',
+        "./server --arg 'a;b & c'\n",
+        "/app/bin/server \\\n  --host 0.0.0.0",
+    ],
+)
+def test_no_build_exec_preserves_arguments(command):
+    assert no_build_start_command(command) == "exec " + command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "  exec python -m server",
+        "# Truss-managed BEIv3\nexec /usr/local/bin/bei",
+        "PORT=8000 python server.py",
+        "export PORT=8000",
+        "cd /app && python server.py",
+        "prepare;serve",
+        "serve || recover",
+        "serve | tee log",
+        "prepare & wait",
+        "prepare\nserve",
+        "serve 'unterminated",
+    ],
+)
+def test_no_build_keeps_shell_commands(command):
+    assert no_build_start_command(command) == command

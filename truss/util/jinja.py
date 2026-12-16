@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 from pathlib import Path
 
@@ -43,10 +44,42 @@ def dockerfile_copy_path(value: str) -> str:
     return json.dumps(escaped)
 
 
+_SHELL_BUILTINS = frozenset(
+    ". alias bg break cd command continue echo eval exec exit export false fc fg getopts hash "
+    "jobs kill local printf pwd read readonly return set shift source test time times trap true "
+    "type ulimit umask unalias unset wait".split()
+)
+
+
+def no_build_start_command(command: str) -> str:
+    """Let a single server replace PID 1 so it receives the container's SIGTERM."""
+    # Only prefix literal executable names. A leading assignment, shell builtin
+    # or script needs the shell to keep interpreting the command.
+    line = re.sub(r"(?<!\\)\\\n", "", command).rstrip(" \t\n")
+    name = re.match(r"[ \t]*([\w./+][\w./+-]*)(?=[ \t]|$)", line)
+    if not name or name[1] in _SHELL_BUILTINS or "\n" in line:
+        return command
+
+    # Inspect operators without re-quoting arguments or expanding variables.
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        if any(
+            token and all(c in lexer.punctuation_chars for c in token)
+            for token in lexer
+        ):
+            return command
+    except ValueError:
+        return command
+    return "exec " + command
+
+
 def read_template_from_fs(base_dir: Path, template_file_name: str) -> Template:
     template_loader = FileSystemLoader(str(base_dir))
     template_env = Environment(loader=template_loader)
     template_env.filters["dockerfile_env_value"] = dockerfile_env_value
     template_env.filters["dockerfile_shell_value"] = dockerfile_shell_value
     template_env.filters["dockerfile_copy_path"] = dockerfile_copy_path
+    template_env.filters["no_build_start_command"] = no_build_start_command
     return template_env.get_template(template_file_name)
