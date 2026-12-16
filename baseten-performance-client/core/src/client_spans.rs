@@ -1,4 +1,5 @@
 //! Private OpenTelemetry provider; never changes the application's global tracing setup.
+use crate::tls::with_client_tls;
 use crate::{split_policy::RequestProcessingConfig, ClientError};
 use opentelemetry::{
     propagation::TextMapPropagator,
@@ -105,13 +106,7 @@ fn init_tracer() -> Result<Option<(SdkTracer, CallerContext)>, String> {
     std::thread::Builder::new()
         .name("perfclient-otel-init".into())
         .spawn(move || {
-            let client = reqwest::blocking::Client::builder();
-            #[cfg(all(feature = "rustls", not(feature = "native-tls")))]
-            let client = client.tls_backend_preconfigured(
-                crate::tls::rustls_config(&[b"h2", b"http/1.1"])
-                    .map_err(|error| error.to_string())?,
-            );
-            let client = client
+            let client = with_client_tls!(reqwest::blocking::Client::builder())
                 .timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()

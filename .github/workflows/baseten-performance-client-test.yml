@@ -68,6 +68,8 @@ jobs:
         run: |
           cd .. # outside the python bindings
           cargo test --release
+          cargo check --release -p baseten_performance_client_core --no-default-features --features rustls
+          cargo check --release -p baseten_performance_client_core --no-default-features --features native-tls
 
       - name: Test reverse proxy
         run: |

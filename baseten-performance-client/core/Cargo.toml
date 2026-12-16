@@ -23,9 +23,11 @@ tokio-util = "0.7"
 reqwest = { workspace = true }
 hickory-resolver = { version = "0.26.4", optional = true }
 openssl = { version = "0.10.75", features = ["vendored"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
-# Keep the G3 distrust floor in the manifest for downstream Rust consumers too.
-webpki-roots = { version = "1.0.10", optional = true }
+# The bundled Mozilla roots, used where `tls::use_bundled_roots` says so.
+webpki-root-certs = { version = "1.0.10", optional = true }
+# reqwest's rustls has no default features; this turns on prefer-post-quantum so
+# X25519MLKEM768 is offered first.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rmp-serde = { workspace = true }
@@ -46,8 +48,14 @@ hickory-dns = ["dep:hickory-resolver"]
 default = ["rustls", "auto-init-tracing", "hickory-dns"]
 auto-init-tracing = []
 native-tls = ["reqwest/native-tls", "dep:openssl"]
-rustls = ["reqwest/rustls-no-provider", "dep:rustls", "dep:webpki-roots"]
+rustls = ["reqwest/rustls", "dep:rustls", "dep:webpki-root-certs", "dep:rustls-native-certs"]
+
+# Probes the system CA certificates (see `tls::use_bundled_roots`).
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+rustls-native-certs = { version = "0.8", optional = true }
 
 [dev-dependencies]
 flate2 = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"
 axum = { version = "0.7", features = ["http2", "tokio"] }

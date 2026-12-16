@@ -42,6 +42,10 @@ jobs:
             build: yarn build --target x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
           - host: windows-latest
+            # aws-lc-sys assembles its 32-bit x86 code with NASM.
+            setup: |
+              choco install nasm -y --no-progress
+              echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
             build: |
               yarn build --target i686-pc-windows-msvc
               yarn test
