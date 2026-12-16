@@ -26,7 +26,7 @@ jobs:
     env:
       DEVCONTAINER_CONFIG: ${{ matrix.config }}
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Build GPU image
         if: matrix.variant == 'GPU'
         run: npx --yes @devcontainers/cli@0.92.0 build --workspace-folder . --config "$PWD/$DEVCONTAINER_CONFIG"

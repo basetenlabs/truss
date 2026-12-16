@@ -27,8 +27,8 @@ jobs:
   test-baseten-performance-client:
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
-      - uses: chainguard-actions/actions-setup-python@ace3254bb5011efbd0650a7120a0441ebd1f9400 # v5.6.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
         with:
           python-version: "3.10"
       - name: Create venv
@@ -56,12 +56,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools libssl-dev libatomic-ops-dev
 
       - name: Install Rust with musl target
-        uses: chainguard-actions/actions-rs-toolchain@373f2110a0bcee6b9753eed8510b849bfc55d020 # v1.0.7
+        uses: chainguard-actions/actions-rust-lang-setup-rust-toolchain@16b7ac9647c85f1db0d7e9dda7a9903702f4b3d2 # v2.0.1
         with:
           toolchain: stable
-          override: true
           components: rust-src
-          working-directory: baseten-performance-client
+          # Keep the old action's behaviour: no cache, warnings stay warnings.
+          cache: false
+          build-warnings: ""
 
       - name: Rust tests
         run: |
