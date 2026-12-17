@@ -86,8 +86,6 @@ jobs:
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
           manylinux: auto
-          docker-options: >
-            ${{ matrix.platform.target == 'armv7' && '--env RING_PREGENERATE_ASM=false' || '' }}
       - name: Upload wheels
         uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:

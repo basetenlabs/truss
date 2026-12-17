@@ -13,7 +13,7 @@ use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use log::{debug, info, warn};
-use object_store::ObjectStore;
+use object_store::{ObjectStore, ObjectStoreExt};
 use reqwest::{Client, Url};
 use std::sync::Arc;
 use tokio::fs;
