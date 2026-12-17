@@ -49,7 +49,7 @@ jobs:
           - runner: ubuntu-22.04
             target: aarch64
             manylinux: manylinux_2_28
-            ft: false
+            ft: true
           - runner: ubuntu-22.04
             target: armv7
             manylinux: manylinux_2_28
@@ -85,7 +85,7 @@ jobs:
           args: --release --out dist -i python${{ inputs.free-threaded-python }} ${{ matrix.platform.target != 'x86' && matrix.platform.target != 'armv7' && inputs.additional-free-threaded-python && format('python{0}', inputs.additional-free-threaded-python) || '' }}
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
-          manylinux: auto
+          manylinux: ${{ matrix.platform.manylinux }}
       - name: Upload wheels
         uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
