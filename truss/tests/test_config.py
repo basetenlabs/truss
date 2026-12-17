@@ -1036,6 +1036,17 @@ def test_secrets_and_runtime_secrets_are_exclusive(secrets):
         TrussConfig.from_dict({"secrets": secrets, "runtime_secrets": ["foo"]})
 
 
+@pytest.mark.parametrize("runtime_secrets", [[], ["foo"]])
+def test_runtime_secrets_rejected_for_bis_llm(runtime_secrets):
+    with pytest.raises(
+        pydantic.ValidationError, match="`runtime_secrets` is not supported for BIS-LLM"
+    ):
+        TrussConfig.model_validate(
+            {"bis_llm": {"config": {}}, "runtime_secrets": runtime_secrets}
+        )
+    TrussConfig.model_validate({"bis_llm": {"config": {}}, "secrets": ["foo"]})
+
+
 def test_from_yaml_python_version():
     invalid_py_version_data = {
         "description": "this is a test",
