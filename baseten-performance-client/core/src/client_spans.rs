@@ -1,4 +1,5 @@
 //! Private OpenTelemetry provider; never changes the application's global tracing setup.
+use crate::tls::with_client_tls;
 use crate::{split_policy::RequestProcessingConfig, ClientError};
 use opentelemetry::{
     propagation::TextMapPropagator,
@@ -52,7 +53,17 @@ impl HttpClient for CollectorTransport {
         request
             .headers_mut()
             .insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        self.client.send_bytes(request).await
+        // opentelemetry-http 0.31 implements HttpClient for reqwest 0.12.
+        let mut response = self
+            .client
+            .execute(request.try_into()?)?
+            .error_for_status()?;
+        let headers = std::mem::take(response.headers_mut());
+        let mut response = http::Response::builder()
+            .status(response.status())
+            .body(response.bytes()?)?;
+        *response.headers_mut() = headers;
+        Ok(response)
     }
 }
 
@@ -95,7 +106,7 @@ fn init_tracer() -> Result<Option<(SdkTracer, CallerContext)>, String> {
     std::thread::Builder::new()
         .name("perfclient-otel-init".into())
         .spawn(move || {
-            let client = reqwest::blocking::Client::builder()
+            let client = with_client_tls!(reqwest::blocking::Client::builder())
                 .timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()

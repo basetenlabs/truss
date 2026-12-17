@@ -74,7 +74,7 @@ jobs:
 
       ## CLI direct install
       - name: Install musl-tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools libssl-dev libatomic-ops-dev
+        run: sudo apt-get update && sudo apt-get install -y musl-tools libatomic-ops-dev
 
       - name: Install Rust with musl target
         uses: chainguard-actions/actions-rust-lang-setup-rust-toolchain@16b7ac9647c85f1db0d7e9dda7a9903702f4b3d2 # v2.0.1

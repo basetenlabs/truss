@@ -1152,7 +1152,7 @@ mod tests {
     #[tokio::test]
     async fn test_deep_health_failure_overrides_shallow_success() {
         let base_url = start_health_test_server().await;
-        let client = reqwest::Client::new();
+        let client = crate::PerformanceClientCore::get_http_client(1, None).unwrap();
         let endpoint_health = EndpointHealthConfig {
             checks: vec![
                 EndpointHealthCheckConfig::relative("/health".to_string()),
@@ -1177,7 +1177,7 @@ mod tests {
     #[tokio::test]
     async fn test_health_check_retry_succeeds_on_later_attempt() {
         let base_url = start_flaky_health_test_server(1).await;
-        let client = reqwest::Client::new();
+        let client = crate::PerformanceClientCore::get_http_client(1, None).unwrap();
         let endpoint_health = EndpointHealthConfig {
             checks: vec![EndpointHealthCheckConfig::relative(
                 "/health/flaky".to_string(),

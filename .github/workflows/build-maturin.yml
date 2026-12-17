@@ -49,7 +49,7 @@ jobs:
           - runner: ubuntu-22.04
             target: aarch64
             manylinux: manylinux_2_28
-            ft: false
+            ft: true
           - runner: ubuntu-22.04
             target: armv7
             manylinux: manylinux_2_28
@@ -76,15 +76,6 @@ jobs:
           # set export CFLAGS_aarch64_unknown_linux_gnu="-D__ARM_ARCH=8" for aarch64
           # docker-options: >
           #   ${{ matrix.platform.target == 'aarch64' && '--env CFLAGS_aarch64_unknown_linux_gnu="-D__ARM_ARCH=8"' || '' }}
-          before-script-linux: |
-            if command -v apt-get &> /dev/null; then
-                apt-get update && apt-get install libssl-dev libatomic-ops-dev -y
-            elif command -v yum &> /dev/null; then
-                yum install openssl-devel perl-IPC-Cmd -y
-            else
-                echo "Neither apt-get nor yum is installed. Please install a package manager."
-                exit 1
-            fi
       - name: Build free-threaded wheels
         uses: chainguard-actions/PyO3-maturin-action@23815a064f2267de38d5031b668fde459a80a7e5 # v1.51.0
         if: ${{ matrix.platform.ft }}
@@ -94,18 +85,7 @@ jobs:
           args: --release --out dist -i python${{ inputs.free-threaded-python }} ${{ matrix.platform.target != 'x86' && matrix.platform.target != 'armv7' && inputs.additional-free-threaded-python && format('python{0}', inputs.additional-free-threaded-python) || '' }}
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
-          manylinux: auto
-          docker-options: >
-            ${{ matrix.platform.target == 'armv7' && '--env RING_PREGENERATE_ASM=false' || '' }}
-          before-script-linux: |
-            if command -v apt-get &> /dev/null; then
-                apt-get update && apt-get install libssl-dev libatomic-ops-dev -y
-            elif command -v yum &> /dev/null; then
-                yum install openssl-devel perl-IPC-Cmd -y
-            else
-                echo "Neither apt-get nor yum is installed. Please install a package manager."
-                exit 1
-            fi
+          manylinux: ${{ matrix.platform.manylinux }}
       - name: Upload wheels
         uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:

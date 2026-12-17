@@ -3,19 +3,45 @@ use crate::secrets::get_hf_secret_from_file;
 use crate::types::{BasetenPointer, HttpResolution, ModelRepo, Resolution, ResolutionType};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use hf_hub::api::tokio::{Api, ApiBuilder};
-use hf_hub::{Repo, RepoType};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::time::{sleep, Duration};
 
+const DEFAULT_HF_ENDPOINT: &str = "https://huggingface.co";
+
+fn hf_endpoint() -> String {
+    std::env::var("HF_ENDPOINT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_HF_ENDPOINT.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn encode_revision(revision: &str) -> String {
+    revision.replace('/', "%2F")
+}
+
+#[derive(Debug, Deserialize)]
+struct HfRepoInfo {
+    sha: String,
+    #[serde(default)]
+    siblings: Vec<HfSibling>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HfSibling {
+    rfilename: String,
+}
+
 /// Error types for HuggingFace operations
 #[derive(Debug, thiserror::Error)]
 pub enum HfError {
     #[error("HuggingFace API error: {0}")]
-    Api(#[from] hf_hub::api::tokio::ApiError),
+    Api(#[from] reqwest::Error),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Timeout error after retries")]
@@ -27,8 +53,6 @@ pub enum HfError {
 }
 
 /// HuggingFace file metadata
-/// todo: use the one from the hf-hub crate
-/// and dont resolve yourself
 #[derive(Debug, Clone)]
 pub struct HfFileMetadata {
     pub etag: String,
@@ -36,9 +60,10 @@ pub struct HfFileMetadata {
     pub size: u64,
 }
 
-/// Get HuggingFace file metadata using the hf-hub crate
+/// Get HuggingFace file metadata via a HEAD request
 pub async fn get_hf_metadata(
-    api: &Api,
+    client: &reqwest::Client,
+    endpoint: &str,
     repo_id: &str,
     revision: &str,
     filename: &str,
@@ -48,16 +73,8 @@ pub async fn get_hf_metadata(
     const HUGGINGFACE_HEADER_X_LINKED_ETAG: &str = "X-Linked-Etag";
     const HUGGINGFACE_HEADER_X_LINKED_SIZE: &str = "X-Linked-Size";
 
-    let repo = Repo::with_revision(repo_id.to_string(), RepoType::Model, revision.to_string());
-    let api_repo = api.repo(repo);
-
-    // Create the URL for the file
-    let url = api_repo.url(filename);
-
-    // TODO: client with different redicted policy, see python huggingface_hub method.
-    let client = reqwest::Client::builder()
-        .build()
-        .map_err(|e| HfError::InvalidMetadata(format!("Failed to build request client: {e}")))?;
+    let encoded_revision = encode_revision(revision);
+    let url = format!("{endpoint}/{repo_id}/resolve/{encoded_revision}/{filename}");
 
     // Build request with Accept-Encoding header
     let mut req = client.head(&url).header("Accept-Encoding", "identity");
@@ -105,17 +122,31 @@ pub async fn metadata_hf_repo(
     ignore_patterns: Option<&[String]>,
     token: Option<String>,
 ) -> Result<HashMap<String, HfFileMetadata>, HfError> {
-    let api = ApiBuilder::new()
-        .with_token(token.clone())
+    let endpoint = hf_endpoint();
+    let client = reqwest::Client::builder()
         .build()
-        .map_err(|e| HfError::InvalidMetadata(format!("Failed to build HuggingFace API: {e}")))?;
-    let repo = Repo::with_revision(repo_id.to_string(), RepoType::Model, revision.to_string());
-    let api_repo = api.repo(repo);
+        .map_err(|e| HfError::InvalidMetadata(format!("Failed to build HTTP client: {e}")))?;
+
+    let encoded_revision = encode_revision(revision);
+    let info_url = format!("{endpoint}/api/models/{repo_id}/revision/{encoded_revision}");
+    let mut info_req = client.get(&info_url);
+    if let Some(t) = token.as_ref() {
+        info_req = info_req.header("Authorization", format!("Bearer {t}"));
+    }
 
     // Get repository info to get the actual revision and file list
-    let repo_info = api_repo.info().await.map_err(|e| {
-        HfError::InvalidMetadata(format!("Failed to get repo info for {repo_id}: {e}"))
-    })?;
+    let repo_info: HfRepoInfo = info_req
+        .send()
+        .await
+        .and_then(|resp| resp.error_for_status())
+        .map_err(|e| {
+            HfError::InvalidMetadata(format!("Failed to get repo info for {repo_id}: {e}"))
+        })?
+        .json()
+        .await
+        .map_err(|e| {
+            HfError::InvalidMetadata(format!("Failed to parse repo info for {repo_id}: {e}"))
+        })?;
     let real_revision = &repo_info.sha;
 
     if revision != real_revision {
@@ -140,7 +171,8 @@ pub async fn metadata_hf_repo(
 
     // Spawn concurrent tasks for metadata fetching
     for file in filtered_files {
-        let api_clone = api.clone();
+        let client_clone = client.clone();
+        let endpoint_clone = endpoint.clone();
         let repo_id_clone = repo_id.to_string();
         let real_revision_clone = real_revision.to_string();
         let file_clone = file.clone();
@@ -153,7 +185,8 @@ pub async fn metadata_hf_repo(
             })?;
 
             let metadata = get_hf_metadata(
-                &api_clone,
+                &client_clone,
+                &endpoint_clone,
                 &repo_id_clone,
                 &real_revision_clone,
                 &file_clone,
