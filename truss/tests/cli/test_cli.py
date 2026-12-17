@@ -734,6 +734,47 @@ def test_cli_push_passes_deploy_timeout_minutes_to_create_truss_service(
     assert kwargs["deploy_timeout_minutes"] == 450
 
 
+@pytest.mark.parametrize(
+    "secrets_config,warns",
+    [
+        ({"secrets": {"openai_api_key": None}}, True),
+        ({"runtime_secrets": ["openai_api_key"]}, False),
+    ],
+)
+def test_cli_push_warns_on_secrets_field(
+    custom_model_truss_dir_with_pre_and_post,
+    remote,
+    mock_baseten_requests,
+    mock_upload_truss,
+    mock_create_truss_service,
+    secrets_config,
+    warns,
+):
+    config_path = custom_model_truss_dir_with_pre_and_post / "config.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    config.pop("secrets", None)
+    config_path.write_text(yaml.safe_dump({**config, **secrets_config}))
+
+    runner = CliRunner()
+    with patch("truss.cli.cli.RemoteFactory.create", return_value=remote):
+        remote.api.get_teams = Mock(return_value={})
+        with patch("truss.cli.cli.resolve_model_team_name", return_value=(None, None)):
+            result = runner.invoke(
+                truss_cli,
+                [
+                    "push",
+                    str(custom_model_truss_dir_with_pre_and_post),
+                    "--remote",
+                    "baseten",
+                    "--model-name",
+                    "model_name",
+                ],
+            )
+
+    assert result.exit_code == 0
+    assert ("`secrets` in config.yaml is deprecated" in result.output) == warns
+
+
 def test_cli_push_passes_none_deploy_timeout_minutes_when_not_specified(
     custom_model_truss_dir_with_pre_and_post,
     remote,
