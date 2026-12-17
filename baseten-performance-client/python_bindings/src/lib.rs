@@ -439,8 +439,14 @@ struct HttpClientWrapper {
 #[pymethods]
 impl HttpClientWrapper {
     #[new]
-    #[pyo3(signature = (http_version = 1, proxy = None, *, use_hickory_dns = false))]
-    fn new(http_version: u8, proxy: Option<String>, use_hickory_dns: bool) -> PyResult<Self> {
+    #[pyo3(signature = (http_version = 1, proxy = None, *, use_hickory_dns = None))]
+    fn new(
+        http_version: u8,
+        proxy: Option<String>,
+        use_hickory_dns: Option<bool>,
+    ) -> PyResult<Self> {
+        let use_hickory_dns = use_hickory_dns
+            .unwrap_or_else(baseten_performance_client_core::default_use_hickory_dns);
         let inner = HttpClientWrapperRs::new(http_version, proxy, use_hickory_dns)
             .map_err(PerformanceClient::convert_core_error_to_py_err)?;
         Ok(HttpClientWrapper { inner })

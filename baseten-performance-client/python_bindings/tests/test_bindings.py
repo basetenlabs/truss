@@ -208,6 +208,8 @@ def test_http_client_wrapper_initialization():
 def test_hickory_dns_is_wrapper_keyword_only():
     wrapper = HttpClientWrapper(2, None, use_hickory_dns=True)
     PerformanceClient("https://example.com", "key", client_wrapper=wrapper)
+    opt_out_wrapper = HttpClientWrapper(2, None, use_hickory_dns=False)
+    PerformanceClient("https://example.com", "key", client_wrapper=opt_out_wrapper)
     with pytest.raises(TypeError):
         HttpClientWrapper(2, None, True)
     with pytest.raises(TypeError):

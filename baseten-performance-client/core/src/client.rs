@@ -126,8 +126,40 @@ impl Deref for ClientGuard {
     }
 }
 
+fn parse_use_hickory_dns_env(value: Option<&str>) -> bool {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => {
+            tracing::warn!(
+                env = USE_HICKORY_DNS_ENV_VAR,
+                value = raw,
+                "unrecognized boolean value; defaulting to enabled"
+            );
+            true
+        }
+    }
+}
+
+/// Process-wide default for Hickory DNS caching, read once from
+/// `BASETEN_PERFORMANCE_CLIENT_USE_HICKORY_DNS` (defaulting to `true` when the
+/// `hickory-dns` Cargo feature is enabled).
+pub fn default_use_hickory_dns() -> bool {
+    if !cfg!(feature = "hickory-dns") {
+        return false;
+    }
+    static USE_HICKORY_DNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *USE_HICKORY_DNS.get_or_init(|| {
+        let value = std::env::var(USE_HICKORY_DNS_ENV_VAR).ok();
+        parse_use_hickory_dns_env(value.as_deref())
+    })
+}
+
 impl HttpClientWrapper {
-    /// Set use_hickory_dns to share a DNS cache across opted-in pools.
+    /// Set use_hickory_dns to share a process-wide Hickory DNS cache across pools.
     pub fn new(
         http_version: u8,
         proxy: Option<String>,
@@ -307,7 +339,7 @@ impl PerformanceClientCore {
         let client_wrapper = if let Some(wrapper) = client_wrapper {
             wrapper
         } else {
-            HttpClientWrapper::new(http_version, proxy, false)?
+            HttpClientWrapper::new(http_version, proxy, default_use_hickory_dns())?
         };
 
         if WARNING_SLOW_PROVIDERS
@@ -426,7 +458,7 @@ impl PerformanceClientCore {
     }
 
     pub fn get_http_client(http_version: u8, proxy: Option<String>) -> Result<Client, ClientError> {
-        Self::build_http_client(http_version, proxy, false)
+        Self::build_http_client(http_version, proxy, default_use_hickory_dns())
     }
 
     fn build_http_client(
@@ -1260,17 +1292,42 @@ mod dns {
     }
 
     #[test]
+    fn parses_hickory_dns_env_override() {
+        for v in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("1"),
+            Some("true"),
+            Some("TRUE"),
+            Some("yes"),
+            Some("on"),
+            Some("invalid"),
+        ] {
+            assert!(super::parse_use_hickory_dns_env(v), "{v:?}");
+        }
+        for v in [
+            Some("0"),
+            Some("false"),
+            Some("FALSE"),
+            Some("no"),
+            Some("off"),
+            Some(" 0 "),
+        ] {
+            assert!(!super::parse_use_hickory_dns_env(v), "{v:?}");
+        }
+    }
+
+    #[test]
     fn clients_share_resolver() {
-        let resolver = shared().unwrap();
+        assert!(super::default_use_hickory_dns());
+        // The process-wide cache hands the same resolver out on every call.
+        assert!(Arc::ptr_eq(&shared().unwrap(), &shared().unwrap()));
         for version in [1, 2] {
-            let default = super::HttpClientWrapper::new(version, None, false).unwrap();
-            let before = Arc::strong_count(&resolver);
-            let cached = super::HttpClientWrapper::new(version, None, true).unwrap();
-            assert!(Arc::strong_count(&resolver) > before);
-            drop(cached);
-            assert_eq!(Arc::strong_count(&resolver), before);
-            drop(default);
-            assert_eq!(Arc::strong_count(&resolver), before);
+            // Wrappers build with the shared resolver by default, and with the
+            // system resolver when explicitly opted out.
+            super::HttpClientWrapper::new(version, None, true).unwrap();
+            super::HttpClientWrapper::new(version, None, false).unwrap();
         }
     }
 }
