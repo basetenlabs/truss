@@ -21,11 +21,6 @@ jobs:
         os: [ubuntu-22.04]
         target:
           - x86_64-unknown-linux-musl
-          # Can't build OpenSSL on the platforms below from x86 environment
-          # - aarch64-unknown-linux-musl
-          # - i686-unknown-linux-musl
-          # - armv7-unknown-linux-musleabihf
-          # - powerpc64le-unknown-linux-musl
     runs-on: ${{ matrix.os }}
     env:
       NAME: truss-transfer-cli-${{ github.ref_name }}-linux-${{ matrix.target }}
@@ -34,7 +29,7 @@ jobs:
         uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
 
       - name: Install musl-tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools libssl-dev libatomic-ops-dev
+        run: sudo apt-get update && sudo apt-get install -y musl-tools libatomic-ops-dev
 
       - name: Install Rust with musl target
         uses: chainguard-actions/actions-rust-lang-setup-rust-toolchain@16b7ac9647c85f1db0d7e9dda7a9903702f4b3d2 # v2.0.1
