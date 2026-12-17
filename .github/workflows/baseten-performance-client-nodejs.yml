@@ -42,6 +42,10 @@ jobs:
             build: yarn build --target x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
           - host: windows-latest
+            # aws-lc-sys assembles its 32-bit x86 code with NASM.
+            setup: |
+              choco install nasm -y --no-progress
+              echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
             build: |
               yarn build --target i686-pc-windows-msvc
               yarn test
@@ -62,9 +66,6 @@ jobs:
             target: aarch64-unknown-linux-gnu
             docker: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-debian-aarch64
             build: yarn build --target aarch64-unknown-linux-gnu
-          # TODO: enable again
-          #   crypto/ct/ct_log.c:166:15: error: use of undeclared identifier 'ssl'
-          #     <command line>:18:21: note: expanded from macro 'OPENSSLDIR'
           - host: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
             setup: |
@@ -166,7 +167,7 @@ jobs:
             bash -c '
               set -euo pipefail
               if command -v apk &> /dev/null; then
-                apk add --no-cache curl perl openssl-dev build-base
+                apk add --no-cache curl build-base
               elif command -v apt-get &> /dev/null; then
                 # Use HTTPS for Ubuntu archive and security downloads.
                 for apt_sources in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
@@ -177,15 +178,11 @@ jobs:
                       "$apt_sources"
                   fi
                 done
-                apt-get update && apt-get install -y curl libssl-dev libatomic-ops-dev
-                # Reuse preinstalled Perl when the required build module is available.
-                if ! perl -MIPC::Cmd -e 1 > /dev/null 2>&1; then
-                  apt-get install -y perl
-                fi
+                apt-get update && apt-get install -y curl libatomic-ops-dev
               elif command -v yum &> /dev/null; then
-                yum install curl openssl-devel devtoolset-10-libatomic-devel perl-IPC-Cmd -y
+                yum install curl devtoolset-10-libatomic-devel -y
               else
-                echo "Unsupported package manager. Please install perl and openssl-dev manually."
+                echo "Unsupported package manager."
                 exit 1
               fi
               if command -v rustup &> /dev/null; then
