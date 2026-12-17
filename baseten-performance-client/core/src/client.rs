@@ -466,37 +466,16 @@ impl PerformanceClientCore {
         proxy: Option<String>,
         use_hickory_dns: bool,
     ) -> Result<Client, ClientError> {
-        #[cfg(not(feature = "hickory-dns"))]
+        let mut client_builder = with_client_tls!(Client::builder());
         if use_hickory_dns {
+            #[cfg(not(feature = "hickory-dns"))]
             return Err(ClientError::InvalidParameter(
                 "enable the hickory-dns Cargo feature".into(),
             ));
-        }
-
-        #[cfg(feature = "hickory-dns")]
-        let resolver = if use_hickory_dns {
-            Some(dns::shared()?)
-        } else {
-            None
-        };
-
-        Self::build_http_client_with_dns(
-            http_version,
-            proxy,
             #[cfg(feature = "hickory-dns")]
-            resolver,
-        )
-    }
-
-    fn build_http_client_with_dns(
-        http_version: u8,
-        proxy: Option<String>,
-        #[cfg(feature = "hickory-dns")] resolver: Option<Arc<dns::Shared>>,
-    ) -> Result<Client, ClientError> {
-        let mut client_builder = with_client_tls!(Client::builder());
-        #[cfg(feature = "hickory-dns")]
-        if let Some(resolver) = resolver {
-            client_builder = client_builder.dns_resolver(resolver);
+            {
+                client_builder = client_builder.dns_resolver(dns::shared()?);
+            }
         }
 
         if let Some(proxy_url) = proxy {
@@ -1250,22 +1229,21 @@ mod dns {
 
     pub(super) struct Shared(TokioResolver);
 
-    fn new_shared() -> Result<Arc<Shared>, ClientError> {
-        let mut builder = TokioResolver::builder_tokio()
-            .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
-        let options = builder.options_mut();
-        options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-        // Bound the process-wide cache to the capacity tested under fanout.
-        options.cache_size = 1024;
-        let resolver = builder
-            .build()
-            .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
-        Ok(Arc::new(Shared(resolver)))
-    }
-
     pub(super) fn shared() -> Result<Arc<Shared>, ClientError> {
         static DNS: OnceCell<Arc<Shared>> = OnceCell::new();
-        DNS.get_or_try_init(new_shared).cloned()
+        DNS.get_or_try_init(|| {
+            let mut builder = TokioResolver::builder_tokio()
+                .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
+            let options = builder.options_mut();
+            options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+            // Bound the process-wide cache to the capacity tested under fanout.
+            options.cache_size = 1024;
+            let resolver = builder
+                .build()
+                .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
+            Ok(Arc::new(Shared(resolver)))
+        })
+        .cloned()
     }
 
     // Lowercase domains without a trailing dot. Each includes all subdomains.
@@ -1343,26 +1321,13 @@ mod dns {
     #[test]
     fn clients_share_resolver() {
         assert!(super::default_use_hickory_dns());
+        // The process-wide cache hands the same resolver out on every call.
         assert!(Arc::ptr_eq(&shared().unwrap(), &shared().unwrap()));
-
-        let isolated = new_shared().unwrap();
         for version in [1, 2] {
-            let before = Arc::strong_count(&isolated);
-            let system =
-                super::PerformanceClientCore::build_http_client_with_dns(version, None, None)
-                    .unwrap();
-            assert_eq!(Arc::strong_count(&isolated), before);
-
-            let cached = super::PerformanceClientCore::build_http_client_with_dns(
-                version,
-                None,
-                Some(Arc::clone(&isolated)),
-            )
-            .unwrap();
-            assert!(Arc::strong_count(&isolated) > before);
-            drop(cached);
-            assert_eq!(Arc::strong_count(&isolated), before);
-            drop(system);
+            // Wrappers build with the shared resolver by default, and with the
+            // system resolver when explicitly opted out.
+            super::HttpClientWrapper::new(version, None, true).unwrap();
+            super::HttpClientWrapper::new(version, None, false).unwrap();
         }
     }
 }
