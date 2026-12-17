@@ -468,7 +468,7 @@ class HttpClientWrapper:
         http_version: builtins.int = 1,
         proxy: typing.Optional[builtins.str] = None,
         *,
-        use_hickory_dns: builtins.bool = False,
+        use_hickory_dns: builtins.bool = True,
     ) -> None:
         """
         Create a new HTTP client wrapper.
@@ -476,7 +476,7 @@ class HttpClientWrapper:
         Args:
             http_version: HTTP version to use. 1 for HTTP/1.1, 2 for HTTP/2. Defaults to 1.
             proxy: Optional proxy URL to route all HTTP requests through (e.g., "http://proxy:8080").
-            use_hickory_dns: Share the process-wide Hickory DNS cache.
+            use_hickory_dns: Share the process-wide Hickory DNS cache. Defaults to True.
         """
         ...
 

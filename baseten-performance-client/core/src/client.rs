@@ -126,8 +126,10 @@ impl Deref for ClientGuard {
     }
 }
 
+const DEFAULT_USE_HICKORY_DNS: bool = cfg!(feature = "hickory-dns");
+
 impl HttpClientWrapper {
-    /// Set use_hickory_dns to share a DNS cache across opted-in pools.
+    /// Set use_hickory_dns to share a process-wide Hickory DNS cache across pools.
     pub fn new(
         http_version: u8,
         proxy: Option<String>,
@@ -307,7 +309,7 @@ impl PerformanceClientCore {
         let client_wrapper = if let Some(wrapper) = client_wrapper {
             wrapper
         } else {
-            HttpClientWrapper::new(http_version, proxy, false)?
+            HttpClientWrapper::new(http_version, proxy, DEFAULT_USE_HICKORY_DNS)?
         };
 
         if WARNING_SLOW_PROVIDERS
@@ -426,7 +428,7 @@ impl PerformanceClientCore {
     }
 
     pub fn get_http_client(http_version: u8, proxy: Option<String>) -> Result<Client, ClientError> {
-        Self::build_http_client(http_version, proxy, false)
+        Self::build_http_client(http_version, proxy, DEFAULT_USE_HICKORY_DNS)
     }
 
     fn build_http_client(
@@ -434,16 +436,37 @@ impl PerformanceClientCore {
         proxy: Option<String>,
         use_hickory_dns: bool,
     ) -> Result<Client, ClientError> {
-        let mut client_builder = with_client_tls!(Client::builder());
+        #[cfg(not(feature = "hickory-dns"))]
         if use_hickory_dns {
-            #[cfg(not(feature = "hickory-dns"))]
             return Err(ClientError::InvalidParameter(
                 "enable the hickory-dns Cargo feature".into(),
             ));
+        }
+
+        #[cfg(feature = "hickory-dns")]
+        let resolver = if use_hickory_dns {
+            Some(dns::shared()?)
+        } else {
+            None
+        };
+
+        Self::build_http_client_with_dns(
+            http_version,
+            proxy,
             #[cfg(feature = "hickory-dns")]
-            {
-                client_builder = client_builder.dns_resolver(dns::shared()?);
-            }
+            resolver,
+        )
+    }
+
+    fn build_http_client_with_dns(
+        http_version: u8,
+        proxy: Option<String>,
+        #[cfg(feature = "hickory-dns")] resolver: Option<Arc<dns::Shared>>,
+    ) -> Result<Client, ClientError> {
+        let mut client_builder = with_client_tls!(Client::builder());
+        #[cfg(feature = "hickory-dns")]
+        if let Some(resolver) = resolver {
+            client_builder = client_builder.dns_resolver(resolver);
         }
 
         if let Some(proxy_url) = proxy {
@@ -1197,21 +1220,22 @@ mod dns {
 
     pub(super) struct Shared(TokioResolver);
 
+    fn new_shared() -> Result<Arc<Shared>, ClientError> {
+        let mut builder = TokioResolver::builder_tokio()
+            .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
+        let options = builder.options_mut();
+        options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+        // Bound the process-wide cache to the capacity tested under fanout.
+        options.cache_size = 1024;
+        let resolver = builder
+            .build()
+            .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
+        Ok(Arc::new(Shared(resolver)))
+    }
+
     pub(super) fn shared() -> Result<Arc<Shared>, ClientError> {
         static DNS: OnceCell<Arc<Shared>> = OnceCell::new();
-        DNS.get_or_try_init(|| {
-            let mut builder = TokioResolver::builder_tokio()
-                .map_err(|e| ClientError::Network(format!("DNS configuration: {e}")))?;
-            let options = builder.options_mut();
-            options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-            // Bound the process-wide cache to the capacity tested under fanout.
-            options.cache_size = 1024;
-            let resolver = builder
-                .build()
-                .map_err(|e| ClientError::Network(format!("DNS initialization: {e}")))?;
-            Ok(Arc::new(Shared(resolver)))
-        })
-        .cloned()
+        DNS.get_or_try_init(new_shared).cloned()
     }
 
     // Lowercase domains without a trailing dot. Each includes all subdomains.
@@ -1261,16 +1285,27 @@ mod dns {
 
     #[test]
     fn clients_share_resolver() {
-        let resolver = shared().unwrap();
+        assert!(super::DEFAULT_USE_HICKORY_DNS);
+        assert!(Arc::ptr_eq(&shared().unwrap(), &shared().unwrap()));
+
+        let isolated = new_shared().unwrap();
         for version in [1, 2] {
-            let default = super::HttpClientWrapper::new(version, None, false).unwrap();
-            let before = Arc::strong_count(&resolver);
-            let cached = super::HttpClientWrapper::new(version, None, true).unwrap();
-            assert!(Arc::strong_count(&resolver) > before);
+            let before = Arc::strong_count(&isolated);
+            let system =
+                super::PerformanceClientCore::build_http_client_with_dns(version, None, None)
+                    .unwrap();
+            assert_eq!(Arc::strong_count(&isolated), before);
+
+            let cached = super::PerformanceClientCore::build_http_client_with_dns(
+                version,
+                None,
+                Some(Arc::clone(&isolated)),
+            )
+            .unwrap();
+            assert!(Arc::strong_count(&isolated) > before);
             drop(cached);
-            assert_eq!(Arc::strong_count(&resolver), before);
-            drop(default);
-            assert_eq!(Arc::strong_count(&resolver), before);
+            assert_eq!(Arc::strong_count(&isolated), before);
+            drop(system);
         }
     }
 }

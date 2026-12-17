@@ -622,7 +622,7 @@ impl HttpClientWrapper {
     use_hickory_dns: Option<bool>,
   ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
-    let inner = HttpClientWrapperRs::new(http_version, proxy, use_hickory_dns.unwrap_or(false))
+    let inner = HttpClientWrapperRs::new(http_version, proxy, use_hickory_dns.unwrap_or(true))
       .map_err(convert_core_error_to_napi_error)?;
     Ok(Self { inner })
   }
