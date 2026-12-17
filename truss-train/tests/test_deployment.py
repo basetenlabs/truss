@@ -481,6 +481,29 @@ class TestSpotOverride:
         assert project.job.compute.availability_model == AvailabilityModel.STANDARD
 
 
+class TestRdmaOverride:
+    """`--rdma` requests RDMA, taking priority over the config."""
+
+    def test_rdma_flag_sets_fabric(self):
+        project = _project(Compute())
+        deployment._apply_cli_overrides(project, rdma=True)
+        assert project.job.compute.model_dump()["fabric"] == {"use_rdma": True}
+
+    def test_no_rdma_flag_preserves_config_fabric(self):
+        project = _project(
+            Compute(fabric=truss_config.FabricRequirement(use_rdma=True))
+        )
+        deployment._apply_cli_overrides(project, rdma=False)
+        assert project.job.compute.fabric == truss_config.FabricRequirement(
+            use_rdma=True
+        )
+
+    def test_no_rdma_flag_preserves_default(self):
+        project = _project(Compute())
+        deployment._apply_cli_overrides(project, rdma=False)
+        assert project.job.compute.fabric is None
+
+
 class TestRuntimeOIDCOverride:
     """`--runtime-oidc` enables runtime.oidc, taking priority over the config."""
 
