@@ -1002,11 +1002,7 @@ def test_from_yaml_secrets_as_dict():
 
 @pytest.mark.parametrize(
     "runtime_secrets, defaults",
-    [
-        (["foo", "bar"], {"foo": None, "bar": None}),
-        ({"foo": None, "bar": "baz"}, {"foo": None, "bar": "baz"}),
-        ([], {}),
-    ],
+    [(["foo", "bar"], {"foo": None, "bar": None}), ([], {})],
 )
 def test_from_yaml_runtime_secrets(tmp_path, runtime_secrets, defaults):
     yaml_path = tmp_path / "config.yaml"
@@ -1019,6 +1015,12 @@ def test_from_yaml_runtime_secrets(tmp_path, runtime_secrets, defaults):
     assert config.to_dict(verbose=False)["runtime_secrets"] == runtime_secrets
     assert TrussConfig.from_dict(config.to_dict()).runtime_secrets == runtime_secrets
     assert config.clone().to_dict(verbose=False) == config.to_dict(verbose=False)
+
+
+@pytest.mark.parametrize("runtime_secrets", [{"foo": None}, {"foo": "bar"}, "foo"])
+def test_runtime_secrets_accepts_only_a_list(runtime_secrets):
+    with pytest.raises(pydantic.ValidationError):
+        TrussConfig.from_dict({"runtime_secrets": runtime_secrets})
 
 
 def test_runtime_secrets_omitted_by_default():

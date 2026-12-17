@@ -559,15 +559,25 @@ class TrussHandle:
 
     def add_secret(self, secret_name: str, default_secret_value: str = ""):
         config = self._spec.config
-        field = "runtime_secrets" if config.runtime_secrets is not None else "secrets"
-        secrets = getattr(config, field)
+        if config.runtime_secrets is not None:
+            if default_secret_value:
+                raise ValueError(
+                    "runtime_secrets takes secret names only, not values; set the "
+                    "value in your Baseten workspace secrets."
+                )
+            if secret_name not in config.runtime_secrets:
+                self._update_config(
+                    runtime_secrets=[*config.runtime_secrets, secret_name]
+                )
+            return
+        secrets = config.secrets
         if isinstance(secrets, list) and not default_secret_value:
             if secret_name not in secrets:
-                self._update_config(**{field: [*secrets, secret_name]})
+                self._update_config(secrets=[*secrets, secret_name])
             return
         # A default value can only be carried by the mapping form.
         self._update_config(
-            **{field: {**config.secret_defaults(), secret_name: default_secret_value}}
+            secrets={**config.secret_defaults(), secret_name: default_secret_value}
         )
 
     def add_external_data_item(
