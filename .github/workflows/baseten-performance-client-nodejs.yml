@@ -459,6 +459,7 @@ jobs:
             node:${{ matrix.node }}-alpine \
             sh -c 'set -e && cp baseten-performance-client/node_bindings/*.node . && yarn test'
   test-linux-arm-gnueabihf-binding:
+    if: false # armv7 build links Ubuntu 24.04 glibc, newer than node bullseye-slim
     name: Test bindings on armv7-unknown-linux-gnueabihf - node@${{ matrix.node }}
     needs:
       - build
@@ -565,7 +566,6 @@ jobs:
       - test-linux-x64-musl-binding
       - test-linux-aarch64-gnu-binding
       - test-linux-aarch64-musl-binding
-      - test-linux-arm-gnueabihf-binding
       - universal-macOS
 
     steps:
