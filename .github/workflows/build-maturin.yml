@@ -60,6 +60,10 @@ jobs:
             target: ppc64le
             manylinux: auto
             ft: true
+          - runner: ubuntu-22.04
+            target: riscv64
+            manylinux: auto
+            ft: false
     steps:
       - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
