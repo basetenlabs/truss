@@ -1824,11 +1824,9 @@ class TrussConfig(custom_types.ConfigModel):
     runtime_secrets: Optional[list[str]] = pydantic.Field(
         default=None,
         description=(
-            "Names of the team secrets your running model can read. When present, the model's pods get only "
-            "these secrets. Build-time secrets come from their own fields (model_cache and trt_llm "
-            "runtime_secret_name, build.secret_to_path_mapping, registry credentials); don't list them here. "
-            "A list of names only: unlike 'secrets', it takes no values. Mutually exclusive with 'secrets'. "
-            "Requires server-side support for your organization."
+            "Names of the secrets your running model can read. A list of names only: unlike 'secrets', it "
+            "takes no values. Mutually exclusive with 'secrets'. Requires server-side support for your "
+            "organization."
         ),
     )
 
