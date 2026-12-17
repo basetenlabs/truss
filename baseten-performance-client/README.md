@@ -710,10 +710,12 @@ const client2 = new PerformanceClient(baseUrl2, apiKey, 1, wrapper);
 #### DNS caching
 
 HTTP/1 and HTTP/2 wrappers share one Hickory DNS cache per process by default.
-Pass `use_hickory_dns=False` (`HttpClientWrapper(2, use_hickory_dns=False)`) in
-Python, `false` (`new HttpClientWrapper(2, undefined, false)`) in Node.js, or
-`false` (`HttpClientWrapper::new(2, None, false)?`) in Rust to use the system
-resolver instead.
+To disable it process-wide without code changes, set
+`BASETEN_PERFORMANCE_CLIENT_USE_HICKORY_DNS=0` (or `false`; read once per
+process). To override per wrapper, pass `use_hickory_dns=False`
+(`HttpClientWrapper(2, use_hickory_dns=False)`) in Python, `false`
+(`new HttpClientWrapper(2, undefined, false)`) in Node.js, or `false`
+(`HttpClientWrapper::new(2, None, false)?`) in Rust.
 
 #### HTTP Proxy Support
 Route all HTTP requests through a proxy (e.g., for connection pooling with Envoy):
@@ -1039,6 +1041,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   - Default: `warn`
   - Priority: `PERFORMANCE_CLIENT_LOG_LEVEL` > `RUST_LOG` > default
 - `PERFORMANCE_CLIENT_REQUEST_ID_PREFIX`: Custom prefix for request IDs (default: "perfclient")
+- `BASETEN_PERFORMANCE_CLIENT_USE_HICKORY_DNS`: Enable or disable the default process-wide Hickory DNS cache (read once per process; default: enabled, set `0`/`false`/`no`/`off` to use the system resolver)
 
 ### Logging Examples
 

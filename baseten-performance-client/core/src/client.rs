@@ -126,7 +126,37 @@ impl Deref for ClientGuard {
     }
 }
 
-const DEFAULT_USE_HICKORY_DNS: bool = cfg!(feature = "hickory-dns");
+fn parse_use_hickory_dns_env(value: Option<&str>) -> bool {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => {
+            tracing::warn!(
+                env = USE_HICKORY_DNS_ENV_VAR,
+                value = raw,
+                "unrecognized boolean value; defaulting to enabled"
+            );
+            true
+        }
+    }
+}
+
+/// Process-wide default for Hickory DNS caching, read once from
+/// `BASETEN_PERFORMANCE_CLIENT_USE_HICKORY_DNS` (defaulting to `true` when the
+/// `hickory-dns` Cargo feature is enabled).
+pub fn default_use_hickory_dns() -> bool {
+    if !cfg!(feature = "hickory-dns") {
+        return false;
+    }
+    static USE_HICKORY_DNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *USE_HICKORY_DNS.get_or_init(|| {
+        let value = std::env::var(USE_HICKORY_DNS_ENV_VAR).ok();
+        parse_use_hickory_dns_env(value.as_deref())
+    })
+}
 
 impl HttpClientWrapper {
     /// Set use_hickory_dns to share a process-wide Hickory DNS cache across pools.
@@ -309,7 +339,7 @@ impl PerformanceClientCore {
         let client_wrapper = if let Some(wrapper) = client_wrapper {
             wrapper
         } else {
-            HttpClientWrapper::new(http_version, proxy, DEFAULT_USE_HICKORY_DNS)?
+            HttpClientWrapper::new(http_version, proxy, default_use_hickory_dns())?
         };
 
         if WARNING_SLOW_PROVIDERS
@@ -428,7 +458,7 @@ impl PerformanceClientCore {
     }
 
     pub fn get_http_client(http_version: u8, proxy: Option<String>) -> Result<Client, ClientError> {
-        Self::build_http_client(http_version, proxy, DEFAULT_USE_HICKORY_DNS)
+        Self::build_http_client(http_version, proxy, default_use_hickory_dns())
     }
 
     fn build_http_client(
@@ -1284,8 +1314,35 @@ mod dns {
     }
 
     #[test]
+    fn parses_hickory_dns_env_override() {
+        for v in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("1"),
+            Some("true"),
+            Some("TRUE"),
+            Some("yes"),
+            Some("on"),
+            Some("invalid"),
+        ] {
+            assert!(super::parse_use_hickory_dns_env(v), "{v:?}");
+        }
+        for v in [
+            Some("0"),
+            Some("false"),
+            Some("FALSE"),
+            Some("no"),
+            Some("off"),
+            Some(" 0 "),
+        ] {
+            assert!(!super::parse_use_hickory_dns_env(v), "{v:?}");
+        }
+    }
+
+    #[test]
     fn clients_share_resolver() {
-        assert!(super::DEFAULT_USE_HICKORY_DNS);
+        assert!(super::default_use_hickory_dns());
         assert!(Arc::ptr_eq(&shared().unwrap(), &shared().unwrap()));
 
         let isolated = new_shared().unwrap();
