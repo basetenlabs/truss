@@ -1822,6 +1822,13 @@ class TrussConfig(custom_types.ConfigModel):
         default_factory=dict,
         description="Declare names of secrets your model needs at runtime, such as API keys or access tokens. Store actual values in your organization settings.",
     )
+    runtime_secrets: Optional[list[str]] = pydantic.Field(
+        default=None,
+        description=(
+            "Names of the secrets your running model can read. Mutually exclusive with 'secrets'. "
+            "Requires server-side support for your organization."
+        ),
+    )
 
     resources: Resources = pydantic.Field(
         default_factory=Resources,
@@ -1918,9 +1925,12 @@ class TrussConfig(custom_types.ConfigModel):
 
     def secret_defaults(self) -> dict[str, Optional[str]]:
         """Secret names mapped to their config default values, None for list form."""
-        if isinstance(self.secrets, list):
-            return {name: None for name in self.secrets}
-        return dict(self.secrets)
+        secrets = (
+            self.runtime_secrets if self.runtime_secrets is not None else self.secrets
+        )
+        if isinstance(secrets, list):
+            return {name: None for name in secrets}
+        return dict(secrets)
 
     def to_dict(self, verbose: bool = True) -> dict:
         # Refresh managed deployment settings after model_copy or nested BEI edits.
@@ -2084,6 +2094,18 @@ class TrussConfig(custom_types.ConfigModel):
                 stacklevel=2,
             )
         return v
+
+    @pydantic.model_validator(mode="after")
+    def _validate_secrets_exclusive(self) -> "TrussConfig":
+        if self.secrets and self.runtime_secrets is not None:
+            raise ValueError(
+                "Please ensure that only one of `secrets` and `runtime_secrets` is specified"
+            )
+        if self.bis_llm is not None and self.runtime_secrets is not None:
+            raise ValueError(
+                "`runtime_secrets` is not supported for BIS-LLM models; use `secrets`"
+            )
+        return self
 
     @pydantic.model_validator(mode="after")
     def _validate_remote_ssh(self) -> "TrussConfig":

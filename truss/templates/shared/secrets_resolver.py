@@ -16,10 +16,15 @@ class SecretsResolver:
 
     @staticmethod
     def get_secrets(config: dict):
-        secrets = config.get("secrets", {})
+        field = (
+            "runtime_secrets"
+            if config.get("runtime_secrets") is not None
+            else "secrets"
+        )
+        secrets = config.get(field) or {}
         if isinstance(secrets, list):
             secrets = {name: None for name in secrets}
-        return Secrets(secrets)
+        return Secrets(secrets, config_field=field)
 
     @staticmethod
     def _resolve_secret(secret_name: str, default_value: Optional[str]):
@@ -39,16 +44,17 @@ class SecretsResolver:
 
 
 class Secrets(Mapping):
-    def __init__(self, base_secrets: dict[str, str]):
+    def __init__(self, base_secrets: dict[str, str], config_field: str = "secrets"):
         self._base_secrets = base_secrets
+        self._config_field = config_field
 
     def __getitem__(self, key: str) -> str:
         if key not in self._base_secrets:
-            raise SecretNotFound(_secret_missing_error_message(key))
+            raise SecretNotFound(_secret_missing_error_message(key, self._config_field))
 
         found_secret = SecretsResolver._resolve_secret(key, self._base_secrets[key])
         if not found_secret:
-            raise SecretNotFound(_secret_missing_error_message(key))
+            raise SecretNotFound(_secret_missing_error_message(key, self._config_field))
 
         return found_secret
 
@@ -61,10 +67,10 @@ class Secrets(Mapping):
         return len(self._base_secrets)
 
 
-def _secret_missing_error_message(key: str) -> str:
+def _secret_missing_error_message(key: str, config_field: str) -> str:
     return f"""
 Secret '{key}' not found. Please ensure that:
-  * Secret '{key}' is defined in the 'secrets' section of the Truss config file
+  * Secret '{key}' is defined in the '{config_field}' section of the Truss config file
   * Secret '{key}' is defined in the secret manager
  Read more about secrets here: {SECRETS_DOC_LINK}.
     """

@@ -2616,6 +2616,22 @@
       "description": "Declare names of secrets your model needs at runtime, such as API keys or access tokens. Store actual values in your organization settings.",
       "title": "Secrets"
     },
+    "runtime_secrets": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Names of the secrets your running model can read. Mutually exclusive with 'secrets'. Requires server-side support for your organization.",
+      "title": "Runtime Secrets"
+    },
     "resources": {
       "$ref": "#/$defs/Resources"
     },
