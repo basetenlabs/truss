@@ -850,6 +850,36 @@ def test_prepare_bis_llm_request_body_forwards_egress_restrictions(
     assert body["egress_restrictions"] == expected
 
 
+@pytest.mark.parametrize(
+    "secrets_config, expected",
+    [
+        (
+            {"runtime_secrets": ["openai_api_key"]},
+            {"runtime_secrets": ["openai_api_key"]},
+        ),
+        ({"runtime_secrets": []}, {"runtime_secrets": []}),
+        ({"secrets": ["openai_api_key"]}, {"secrets": {"openai_api_key": None}}),
+        ({}, {}),
+    ],
+)
+def test_prepare_bis_llm_request_body_forwards_secret_names(
+    remote, secrets_config, expected
+):
+    config = TrussConfig(bis_llm=BISLLM(config={"model": "test-llm"}), **secrets_config)
+
+    body = remote._prepare_bis_llm_request_body(
+        config=config,
+        model_name="model_name",
+        model_id=None,
+        labels=None,
+        deployment_name=None,
+    )
+
+    assert {
+        key: body[key] for key in ("secrets", "runtime_secrets") if key in body
+    } == expected
+
+
 @pytest.mark.parametrize("disable_scraping", [False, True])
 def test_prepare_bis_llm_request_body_forwards_disable_scraping(
     remote, disable_scraping
