@@ -918,9 +918,8 @@ def push(
     if tr.spec.config.secrets and tr.spec.config.bis_llm is None:
         console.print(
             "[DEPRECATED] `secrets` in config.yaml is deprecated. List the secret names "
-            "your model reads under `runtime_secrets` instead. A future release will send "
-            "`secrets` as `runtime_secrets`, and the model will then get only the secrets "
-            "it lists.",
+            "your model reads under `runtime_secrets` instead. Models pushed with this "
+            "version of Truss may get only the secrets they list.",
             style="yellow",
         )
 
