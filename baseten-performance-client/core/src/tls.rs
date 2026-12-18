@@ -1,9 +1,9 @@
 //! The client's TLS settings, applied to every reqwest client builder it makes.
 
 /// Applies the client's TLS settings to a reqwest client builder (async or blocking).
-/// Selects rustls explicitly, so a `reqwest/native-tls` enabled elsewhere in the build
-/// cannot switch it, and trusts the OS trust store, or the bundled Mozilla roots where
-/// [`use_bundled_roots`] says so.
+/// Selects reqwest's rustls backend explicitly, so the client keeps this rustls/aws-lc-rs
+/// configuration regardless of TLS backends enabled elsewhere in the build, and trusts the
+/// OS trust store, or the bundled Mozilla roots where [`use_bundled_roots`] says so.
 macro_rules! with_client_tls {
     ($builder:expr) => {{
         let builder = ($builder).tls_backend_rustls();

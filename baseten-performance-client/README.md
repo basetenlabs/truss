@@ -46,7 +46,7 @@ elsewhere). Private and proxy CAs installed there are trusted. On Linux the
 bundle is read when a client is created; when the system has no CA certificates
 (for example `node:22-slim`), the client trusts the Mozilla roots bundled with
 the release instead. The chain is checked by rustls, which rejects some
-certificates OpenSSL accepted: a server certificate without a subject
+certificates other TLS stacks accept: a server certificate without a subject
 alternative name, X.509 v1 certificates and Ed448 keys. Android builds always
 trust the bundled roots (not user-installed CAs), since the OS verifier there
 needs a Java context. Certificate and hostname verification are always on.
