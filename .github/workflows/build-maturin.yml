@@ -22,10 +22,6 @@ on:
         description: "The folder containing the package to build."
         required: true
         type: string
-      riscv64:
-        description: "Also build a riscv64 (manylinux_2_31) wheel."
-        type: boolean
-        default: false
     secrets:
       PERF_CLIENT_STAGING_ADDRESS:
         description: "Staging address for the performance client."
@@ -94,40 +90,6 @@ jobs:
         uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: wheels-linux-${{ matrix.platform.target }}
-          path: ${{ inputs.folder }}/dist
-
-  # riscv64 is built only when the caller opts in (`riscv64: true`); the shared
-  # reusable workflow leaves it off so truss-transfer is unaffected. It cross
-  # compiles on the host with the distro riscv64 toolchain (no QEMU), because the
-  # crate is abi3 and does not need a target interpreter.
-  linux-riscv64:
-    if: ${{ inputs.riscv64 }}
-    runs-on: ubuntu-22.04
-    env:
-      PERF_CLIENT_STAGING_ADDRESS: ${{ secrets.PERF_CLIENT_STAGING_ADDRESS }}
-    steps:
-      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
-      - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
-        with:
-          python-version: "3.10"
-      - name: Build wheels
-        uses: chainguard-actions/PyO3-maturin-action@23815a064f2267de38d5031b668fde459a80a7e5 # v1.51.0
-        with:
-          working-directory: ${{ inputs.folder }}
-          target: riscv64gc-unknown-linux-gnu
-          args: --release --out dist --compatibility pypi -i python3.10
-          sccache: "false"
-          manylinux: 2_39
-          container: "off"
-          before-script-linux: |
-            sudo apt-get update
-            sudo apt-get install -y gcc-riscv64-linux-gnu
-            mkdir -p ~/.cargo
-            printf '[target.riscv64gc-unknown-linux-gnu]\nlinker = "riscv64-linux-gnu-gcc"\n' >> ~/.cargo/config.toml
-      - name: Upload wheels
-        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
-        with:
-          name: wheels-linux-riscv64
           path: ${{ inputs.folder }}/dist
 
   musllinux:
@@ -276,7 +238,7 @@ jobs:
     runs-on: ubuntu-latest
     # This job will run if triggered by a tag or manually.
     if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
-    needs: [linux, linux-riscv64, musllinux, windows, macos, sdist]
+    needs: [linux, musllinux, windows, macos, sdist]
     permissions:
       # Use to sign the release artifacts
       id-token: write
