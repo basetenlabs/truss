@@ -1,9 +1,12 @@
+import json
 import os
 from unittest.mock import Mock, call, mock_open, patch
 
 import pytest
 import requests
+from click.testing import CliRunner
 
+from truss.cli.cli import truss_cli
 from truss.cli.train.core import (
     _fetch_examples_index,
     _get_all_train_init_example_options,
@@ -584,3 +587,68 @@ class TestExamplesFromIndex:
     @patch("truss.cli.train.core._fetch_examples_index", return_value=INDEX["examples"])
     def test_info_unknown_example_returns_empty(self, _):
         assert _get_train_init_example_info(example_name="nonexistent") == []
+
+
+def _invoke_init(*args):
+    return CliRunner().invoke(truss_cli, ["train", "init", *args])
+
+
+def test_init_json_list_examples():
+    with patch(
+        "truss.cli.train_commands.train_cli._get_all_train_init_example_options",
+        return_value=["a", "b"],
+    ):
+        result = _invoke_init("--list-examples", "--output-format", "json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"examples": ["a", "b"]}
+
+
+def test_init_json_empty_project(tmp_path):
+    target = str(tmp_path / "project")
+
+    result = _invoke_init("--target-directory", target, "--output-format", "json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"directories": [target]}
+
+
+def _invoke_init_examples(tmp_path, *extra_args):
+    # Example "a" exists and downloads; example "b" is unknown.
+    with (
+        patch(
+            "truss.cli.train_commands.train_cli._get_train_init_example_info",
+            side_effect=lambda example_name: (
+                [{"url": "https://example.com"}] if example_name == "a" else None
+            ),
+        ),
+        patch(
+            "truss.cli.train_commands.train_cli._get_all_train_init_example_options",
+            return_value=["a"],
+        ),
+        patch(
+            "truss.cli.train_commands.train_cli.download_git_directory",
+            return_value=True,
+        ),
+    ):
+        return _invoke_init(
+            "--target-directory", str(tmp_path), "--examples", "a,b", *extra_args
+        )
+
+
+def test_init_json_fails_when_an_example_is_skipped(tmp_path):
+    result = _invoke_init_examples(tmp_path, "--output-format", "json")
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout) == {
+        "error": {"message": "Failed to initialize examples: b"}
+    }
+
+
+def test_init_text_skips_missing_examples(tmp_path):
+    result = _invoke_init_examples(tmp_path)
+
+    # Text mode keeps its behavior: report the skipped example and exit 0.
+    assert result.exit_code == 0, result.output
+    assert "Example b not found" in result.output
+    assert "Training directory for a initialized" in result.output

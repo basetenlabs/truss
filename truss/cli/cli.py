@@ -33,7 +33,7 @@ from truss.cli.resolvers.model_team_resolver import (
     resolve_model_team_name,
 )
 from truss.cli.utils import common, self_upgrade
-from truss.cli.utils.output import console, error_console, json_command
+from truss.cli.utils.output import console, error_console, json_command, print_json
 from truss.remote.baseten.core import (
     ACTIVE_STATUS,
     DEPLOYING_STATUSES,
@@ -1117,7 +1117,7 @@ def push(
         }
         if last_deployment is not None:
             result["deployment"] = last_deployment
-        print(json.dumps(result, indent=2), file=sys.stdout)
+        print_json(result)
 
 
 @truss_cli.command()
@@ -1406,7 +1406,7 @@ def model_config(
     response = remote_provider.api.get_deployment_config(model_id, deployment_id)
 
     if output_format == "json":
-        print(json.dumps(response))
+        print_json(response, indent=None)
         return
 
     raw_config = response.get("raw_config")
