@@ -191,6 +191,7 @@ class InteractiveSession(custom_types.SafeModelNoExtra):
 class Runtime(custom_types.SafeModelNoExtra):
     start_commands: List[str] = []
     environment_variables: Dict[str, Union[str, SecretReference]] = {}
+    runtime_secrets: Optional[List[str]] = None
     enable_cache: Optional[bool] = None
     checkpointing_config: CheckpointingConfig = CheckpointingConfig()
     load_checkpoint_config: Optional[LoadCheckpointConfig] = None
@@ -377,6 +378,8 @@ class TrainingJob(custom_types.SafeModelNoExtra):
     def model_dump(self, *args, **kwargs):
         data = super().model_dump(*args, **kwargs)
         data["compute"] = self.compute.model_dump()
+        if self.runtime.runtime_secrets is None and "runtime" in data:
+            data["runtime"].pop("runtime_secrets", None)
         if self.bdn is None:
             data.pop("bdn", None)
         return data
