@@ -1,6 +1,5 @@
 import re
 import tempfile
-import warnings
 from contextlib import nullcontext as does_not_raise
 from pathlib import Path
 
@@ -1457,46 +1456,19 @@ def test_docker_server_no_build_allows_install_fields():
     )
 
 
-def test_docker_server_no_build_allows_omitting_predict_endpoint():
-    docker_server = {
-        k: v for k, v in _DOCKER_SERVER.items() if k != "predict_endpoint"
-    }
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        cfg = TrussConfig.model_validate(
-            {"docker_server": {**docker_server, "no_build": True}}
-        )
-    assert cfg.docker_server is not None
-    assert cfg.docker_server.predict_endpoint is None
-    assert not [w for w in caught if issubclass(w.category, FutureWarning)]
+def test_docker_server_no_build_predict_endpoint(recwarn):
+    base = {k: v for k, v in _DOCKER_SERVER.items() if k != "predict_endpoint"}
+    cfg = TrussConfig.model_validate({"docker_server": {**base, "no_build": True}})
+    assert cfg.docker_server and cfg.docker_server.predict_endpoint is None
+    assert not [w for w in recwarn if issubclass(w.category, FutureWarning)]
 
-
-def test_docker_server_no_build_warns_on_predict_endpoint():
     with pytest.warns(FutureWarning, match="native_predict_endpoint"):
-        cfg = TrussConfig.model_validate(
-            {"docker_server": {**_DOCKER_SERVER, "no_build": True}}
-        )
-    assert cfg.docker_server is not None
-    assert cfg.docker_server.predict_endpoint == "/predict"
+        TrussConfig.model_validate({"docker_server": {**_DOCKER_SERVER, "no_build": True}})
 
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {},
-        {"no_build": False},
-        {"no_build_with_start_script": True},
-    ],
-)
-def test_docker_server_requires_predict_endpoint_without_no_build(extra):
-    docker_server = {
-        k: v for k, v in _DOCKER_SERVER.items() if k != "predict_endpoint"
-    }
-    payload = {"docker_server": {**docker_server, **extra}}
-    if extra.get("no_build_with_start_script"):
-        payload["base_image"] = _BASE_IMAGE
-    with pytest.raises(ValueError, match="predict_endpoint is required"):
-        TrussConfig.model_validate(payload)
+    for extra in ({}, {"no_build": False}, {"no_build_with_start_script": True}):
+        payload = {"docker_server": {**base, **extra}, "base_image": _BASE_IMAGE}
+        with pytest.raises(ValueError, match="predict_endpoint is required"):
+            TrussConfig.model_validate(payload)
 
 
 def test_docker_server_rejects_no_build_with_start_script_and_no_build():

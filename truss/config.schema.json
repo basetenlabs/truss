@@ -637,7 +637,7 @@
             }
           ],
           "default": null,
-          "description": "The endpoint for inference requests, mapped to Baseten's /predict route. Required when no_build is not true. Has no effect when no_build is true; use model_metadata.native_predict_endpoint for the dashboard route or no_build_with_start_script to remap /predict.",
+          "description": "The endpoint for inference requests, mapped to Baseten's /predict route. Required when no_build is not true.",
           "title": "Predict Endpoint"
         },
         "readiness_endpoint": {

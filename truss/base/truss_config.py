@@ -1531,12 +1531,7 @@ class DockerServer(custom_types.ConfigModel):
     )
     predict_endpoint: Optional[str] = pydantic.Field(
         default=None,
-        description=(
-            "The endpoint for inference requests, mapped to Baseten's /predict route. "
-            "Required when no_build is not true. Has no effect when no_build is true; "
-            "use model_metadata.native_predict_endpoint for the dashboard route or "
-            "no_build_with_start_script to remap /predict."
-        ),
+        description="The endpoint for inference requests, mapped to Baseten's /predict route. Required when no_build is not true.",
     )
     readiness_endpoint: str = pydantic.Field(
         description="The endpoint for readiness probes. Determines when the container can accept traffic."
@@ -1580,6 +1575,12 @@ class DockerServer(custom_types.ConfigModel):
         return v
 
     @pydantic.model_validator(mode="after")
+    def _validate_start_command(self) -> "DockerServer":
+        if not self.no_build and self.start_command is None:
+            raise ValueError("start_command is required when no_build is not true")
+        return self
+
+    @pydantic.model_validator(mode="after")
     def _validate_single_no_build_mode(self) -> "DockerServer":
         if self.no_build and self.no_build_with_start_script:
             raise ValueError(
@@ -1589,22 +1590,14 @@ class DockerServer(custom_types.ConfigModel):
         return self
 
     @pydantic.model_validator(mode="after")
-    def _validate_start_command(self) -> "DockerServer":
-        if not self.no_build and self.start_command is None:
-            raise ValueError("start_command is required when no_build is not true")
-        return self
-
-    @pydantic.model_validator(mode="after")
     def _validate_predict_endpoint(self) -> "DockerServer":
         if not self.no_build and self.predict_endpoint is None:
             raise ValueError("predict_endpoint is required when no_build is not true")
         if self.no_build and self.predict_endpoint is not None:
             warnings.warn(
-                "docker_server.predict_endpoint has no effect when "
-                "docker_server.no_build is true and will be rejected in a future "
-                "release. Omit predict_endpoint and use "
-                "model_metadata.native_predict_endpoint for the dashboard route, or "
-                "use docker_server.no_build_with_start_script to remap /predict.",
+                "docker_server.predict_endpoint has no effect with no_build: true and will be "
+                "rejected in a future release. Use model_metadata.native_predict_endpoint for "
+                "the dashboard route, or no_build_with_start_script to remap /predict.",
                 FutureWarning,
                 stacklevel=2,
             )
@@ -2377,9 +2370,6 @@ def _bei_weights(
 def bei_docker_server(
     bei: bei_config.BEIConfiguration, model_paths: list[str]
 ) -> DockerServer:
-    # Buildless: truss generates no nginx proxy and Beefeater does not rewrite /predict.
-    # The BEI base image serves its own routes directly; callers set
-    # model_metadata.native_predict_endpoint for the dashboard route.
     return DockerServer(
         start_command=bei.start_command(model_paths),
         no_build=True,
