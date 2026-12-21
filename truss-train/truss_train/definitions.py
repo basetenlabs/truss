@@ -191,7 +191,13 @@ class InteractiveSession(custom_types.SafeModelNoExtra):
 class Runtime(custom_types.SafeModelNoExtra):
     start_commands: List[str] = []
     environment_variables: Dict[str, Union[str, SecretReference]] = {}
-    runtime_secrets: Optional[List[str]] = None
+    runtime_secrets: Optional[List[str]] = pydantic.Field(
+        default=None,
+        description=(
+            "Names of the secrets your running training job can read. "
+            "Requires server-side support for your organization."
+        ),
+    )
     enable_cache: Optional[bool] = None
     checkpointing_config: CheckpointingConfig = CheckpointingConfig()
     load_checkpoint_config: Optional[LoadCheckpointConfig] = None
