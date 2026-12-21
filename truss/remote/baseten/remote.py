@@ -271,7 +271,12 @@ class BasetenRemote(TrussRemote):
             teams=team_info,
             issuer="https://oidc.baseten.co",
             audience="oidc.baseten.co",
-            workload_types=["model_container", "model_build"],
+            workload_types=[
+                "model_container",
+                "model_build",
+                "training_container",
+                "training_build",
+            ],
         )
 
     def get_aws_assume_role_info(self) -> Optional[custom_types.AwsAssumeRoleInfo]:
@@ -360,7 +365,9 @@ class BasetenRemote(TrussRemote):
         if config.model_metadata:
             body["model_metadata"] = config.model_metadata
         body["bdn"] = config.bdn.model_dump(exclude_none=True)
-        if config.secrets:
+        if config.runtime_secrets is not None:
+            body["runtime_secrets"] = list(config.runtime_secrets)
+        elif config.secrets:
             # Names only: a custom engine build reads its registry credentials by name.
             body["secrets"] = {name: None for name in config.secrets}
         if labels is not None:
@@ -371,6 +378,11 @@ class BasetenRemote(TrussRemote):
             body["egress_restrictions"] = config.runtime.egress_restrictions.model_dump(
                 exclude_none=True
             )
+        if (
+            config.metrics_endpoint is not None
+            and config.metrics_endpoint.disable_scraping
+        ):
+            body["metrics_endpoint"] = {"disable_scraping": True}
 
         if config.bis_llm:
             if config.bis_llm.version:
@@ -424,9 +436,15 @@ class BasetenRemote(TrussRemote):
                 environment=environment,
                 deploy_timeout_minutes=deploy_timeout_minutes,
             )
-            # The BIS LLM request body is built field by field and has no metrics_endpoint.
-            if config.metrics_endpoint is not None:
-                raise ValueError("metrics_endpoint cannot be set for BIS LLM models.")
+            # Baseten manages a BIS LLM model's metrics endpoint, so only the opt-out applies.
+            if config.metrics_endpoint is not None and (
+                config.metrics_endpoint.port is not None
+                or config.metrics_endpoint.path is not None
+            ):
+                raise ValueError(
+                    "Only metrics_endpoint.disable_scraping can be set for BIS LLM models; "
+                    "Baseten manages their metrics endpoint."
+                )
             self._validate_bis_llm_no_training_checkpoints(config)
 
         if truss_handle.spec.model_server != ModelServer.TrussServer:

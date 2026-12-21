@@ -926,7 +926,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     fn health_check_wrapper() -> Arc<HttpClientWrapper> {
-        HttpClientWrapper::new(1, None).expect("test health-check client wrapper should build")
+        HttpClientWrapper::new(1, None, false)
+            .expect("test health-check client wrapper should build")
     }
 
     fn endpoint(base_url: &str) -> Endpoint {
@@ -1151,7 +1152,7 @@ mod tests {
     #[tokio::test]
     async fn test_deep_health_failure_overrides_shallow_success() {
         let base_url = start_health_test_server().await;
-        let client = reqwest::Client::new();
+        let client = crate::PerformanceClientCore::get_http_client(1, None).unwrap();
         let endpoint_health = EndpointHealthConfig {
             checks: vec![
                 EndpointHealthCheckConfig::relative("/health".to_string()),
@@ -1176,7 +1177,7 @@ mod tests {
     #[tokio::test]
     async fn test_health_check_retry_succeeds_on_later_attempt() {
         let base_url = start_flaky_health_test_server(1).await;
-        let client = reqwest::Client::new();
+        let client = crate::PerformanceClientCore::get_http_client(1, None).unwrap();
         let endpoint_health = EndpointHealthConfig {
             checks: vec![EndpointHealthCheckConfig::relative(
                 "/health/flaky".to_string(),

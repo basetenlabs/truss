@@ -1514,8 +1514,19 @@ class TestDockerServerSlimBuild:
         assert "supervisord" in dockerfile
         assert "nginx" in dockerfile
 
-    def test_no_build_skips_slim_branch_even_with_flag_on(self, tmp_path):
-        truss_dir = self._make_docker_server_truss(tmp_path)
+    @pytest.mark.parametrize(
+        "command, expected",
+        [
+            ("python main.py", "exec python main.py"),
+            ("exec python main.py", "exec python main.py"),
+            ("prepare; python main.py", "prepare; python main.py"),
+            ("PORT=80 python main.py", "PORT=80 python main.py"),
+        ],
+    )
+    def test_no_build_skips_slim_branch_even_with_flag_on(
+        self, tmp_path, command, expected
+    ):
+        truss_dir = self._make_docker_server_truss(tmp_path, start_command=command)
         config_path = truss_dir / "config.yaml"
         with config_path.open() as f:
             cfg = yaml.safe_load(f)
@@ -1529,6 +1540,7 @@ class TestDockerServerSlimBuild:
             builder.prepare_image_build_dir(build_dir)
 
         dockerfile = (build_dir / "Dockerfile").read_text()
+        assert f"CMD [{json.dumps(expected)}]" in dockerfile
         assert "SERVER_START_CMD" not in dockerfile
         assert "nginx" not in dockerfile.lower()
         assert "supervisord" not in dockerfile.lower()

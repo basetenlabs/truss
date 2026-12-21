@@ -7,6 +7,10 @@ on:
         type: boolean
         required: false
         default: true
+      changed_version:
+        description: Truss package version when the project version changes
+        type: string
+        default: ''
       store_durations_serially:
         type: boolean
         required: false
@@ -24,7 +28,7 @@ jobs:
       min_supported_python_version: ${{ steps.extract.outputs.min_supported_python_version }}
       max_supported_python_version: ${{ steps.extract.outputs.max_supported_python_version }}
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Install dependencies for version extraction
         run: pip install tomlkit packaging
       - name: Extract Python Version Range
@@ -39,7 +43,7 @@ jobs:
     env:
       UV_PYTHON: ${{ needs.determine-python-versions.outputs.max_supported_python_version }}
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - uses: ./.github/actions/setup-python/
         with:
           python-version: ${{ needs.determine-python-versions.outputs.max_supported_python_version }}
@@ -48,7 +52,7 @@ jobs:
         run: |
           uv run pytest truss/tests -m integration --store-durations --durations-path=test_durations.json
       - name: Save test durations to cache
-        uses: chainguard-actions/actions-cache/save@1a492a110f951652a0d2d3327bc20ee36867788e # v4
+        uses: chainguard-actions/actions-cache/save@46c2783c2418d3de33490be27a0d86c6268bc4fd # v6.1.0
         with:
           path: test_durations.json
           key: integration-test-durations-v1
@@ -69,7 +73,7 @@ jobs:
         ]
         split_group: ["1", "2", "3", "4", "5"]
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       # Shards build many multi-GB images and have hit buildkit "no space left
       # on device"; drop unused preinstalled toolchains to reclaim ~20 GB.
       - name: Free disk space
@@ -78,7 +82,7 @@ jobs:
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
       - name: Restore test durations from cache
-        uses: chainguard-actions/actions-cache/restore@1a492a110f951652a0d2d3327bc20ee36867788e # v4
+        uses: chainguard-actions/actions-cache/restore@46c2783c2418d3de33490be27a0d86c6268bc4fd # v6.1.0
         with:
           path: test_durations.json
           key: integration-test-durations-v1
@@ -132,12 +136,22 @@ jobs:
           "${{ needs.determine-python-versions.outputs.max_supported_python_version }}"
         ]
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - uses: ./.github/actions/setup-python/
         with:
           python-version: ${{ matrix.python_version }}
       - run: sudo mkdir -p /bptr && sudo chown $(whoami):$(whoami) /bptr
       - run: uv sync
+      - name: Wait for the Truss wheel on PyPI
+        if: inputs.changed_version != ''
+        timeout-minutes: 1
+        env:
+          TRUSS_VERSION: ${{ inputs.changed_version }}
+        run: |
+          until python -m pip --isolated download --no-cache-dir --no-deps --only-binary=:all: \
+            --index-url https://pypi.org/simple --dest "$RUNNER_TEMP" "truss==$TRUSS_VERSION"; do
+            sleep 15
+          done
       - name: Run Chains Tests
         run: |
           if [[ "${{ inputs.run_only_integration }}" == "true" ]]; then

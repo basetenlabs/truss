@@ -339,6 +339,31 @@ class TestWorkstationJsonOutput:
         assert [node["rank"] for node in payload["nodes"]] == [0, 1]
         assert [node["is_leader"] for node in payload["nodes"]] == [True, False]
 
+    @pytest.mark.parametrize(
+        ("args", "gpu_count"),
+        [
+            (["--accelerator", "GB300"], 4),
+            (["--accelerator", "B300"], 8),
+            (["--accelerator", "B300", "--gpu-count", "4"], 4),
+        ],
+    )
+    @patch("truss_train.public_api.push")
+    @patch("truss.cli.train_commands.RemoteFactory.get_remote_team")
+    @patch("truss.cli.train_commands.RemoteFactory.create")
+    def test_multi_node_gpus_per_node(
+        self, mock_remote_factory, mock_get_remote_team, mock_push, args, gpu_count
+    ):
+        mock_remote_factory.return_value = self._setup_mock_remote()
+        mock_get_remote_team.return_value = None
+        mock_push.return_value = self.PUSH_RESPONSE
+
+        result = self._invoke("--node-count", "2", *args)
+
+        assert result.exit_code == 0, result.output
+        compute = mock_push.call_args.kwargs["config"].job.compute
+        assert compute.node_count == 2
+        assert compute.accelerator.count == gpu_count
+
     @patch("truss_train.public_api.push")
     @patch("truss.cli.train_commands.RemoteFactory.get_remote_team")
     @patch("truss.cli.train_commands.RemoteFactory.create")

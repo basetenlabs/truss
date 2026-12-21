@@ -61,3 +61,6 @@ pub(crate) const BATCH_KEY_HEADER_NAME: &str = "x-baseten-batch-key";
 // Logging constants
 pub const DEFAULT_LOG_LEVEL: &str = "warn";
 pub const LOG_LEVEL_ENV_VAR: &str = "PERFORMANCE_CLIENT_LOG_LEVEL";
+
+// DNS constants
+pub const USE_HICKORY_DNS_ENV_VAR: &str = "BASETEN_PERFORMANCE_CLIENT_USE_HICKORY_DNS";

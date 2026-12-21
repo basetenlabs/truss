@@ -3,7 +3,7 @@ use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use log::{debug, info};
-use object_store::{path::Path as ObjectPath, ObjectStore};
+use object_store::{path::Path as ObjectPath, ObjectStore, ObjectStoreExt};
 use rand::{rng, Rng};
 use std::ops::Range;
 use std::path::Path;

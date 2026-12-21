@@ -11,12 +11,14 @@ from unittest.mock import MagicMock, Mock, patch
 import click
 import pytest
 import requests
+import rich.console
 import yaml
 from click.testing import CliRunner
 
 from truss.base.truss_config import BISLLM, EgressRestrictions, Runtime, TrussConfig
 from truss.cli.cli import (
     _confirm_bis_egress_allowlist,
+    _create_oidc_table,
     _extract_request_data,
     truss_cli,
 )
@@ -859,7 +861,12 @@ def test_whoami_with_show_oidc():
         ],
         issuer="https://oidc.baseten.co",
         audience="oidc.baseten.co",
-        workload_types=["model_container", "model_build"],
+        workload_types=[
+            "model_container",
+            "model_build",
+            "training_container",
+            "training_build",
+        ],
     )
 
     mock_remote = MagicMock()
@@ -880,6 +887,25 @@ def test_whoami_with_show_oidc():
     assert "abc123 (ML Team)" in result.output
     assert "https://oidc.baseten.co" in result.output
     assert "oidc.baseten.co" in result.output
+    assert "training_container" in result.output
+    assert "Training Subject Format" in result.output
+
+
+def test_oidc_table_shows_training_subject_format():
+    oidc_info = OidcInfo(
+        org_id="PJAd5Q0",
+        teams=[],
+        issuer="https://oidc.baseten.co",
+        audience="oidc.baseten.co",
+        workload_types=["training_container"],
+    )
+    console = rich.console.Console(width=200, record=True)
+    console.print(_create_oidc_table(oidc_info))
+
+    assert (
+        "v=1:org=<org_id>:team=<team_id>:project=<project_id>:job=<job_id>:type=<workload_type>"
+        in console.export_text()
+    )
 
 
 def test_whoami_with_show_aws_assume_role():

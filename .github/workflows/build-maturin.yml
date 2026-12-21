@@ -49,7 +49,7 @@ jobs:
           - runner: ubuntu-22.04
             target: aarch64
             manylinux: manylinux_2_28
-            ft: false
+            ft: true
           - runner: ubuntu-22.04
             target: armv7
             manylinux: manylinux_2_28
@@ -61,8 +61,8 @@ jobs:
             manylinux: auto
             ft: true
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
-      - uses: chainguard-actions/actions-setup-python@64d43abab37098f001c33499cf9c74a158ff0cfc # v6.3.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
         with:
           python-version: 3.x
       - name: Build wheels
@@ -76,15 +76,6 @@ jobs:
           # set export CFLAGS_aarch64_unknown_linux_gnu="-D__ARM_ARCH=8" for aarch64
           # docker-options: >
           #   ${{ matrix.platform.target == 'aarch64' && '--env CFLAGS_aarch64_unknown_linux_gnu="-D__ARM_ARCH=8"' || '' }}
-          before-script-linux: |
-            if command -v apt-get &> /dev/null; then
-                apt-get update && apt-get install libssl-dev libatomic-ops-dev -y
-            elif command -v yum &> /dev/null; then
-                yum install openssl-devel perl-IPC-Cmd -y
-            else
-                echo "Neither apt-get nor yum is installed. Please install a package manager."
-                exit 1
-            fi
       - name: Build free-threaded wheels
         uses: chainguard-actions/PyO3-maturin-action@23815a064f2267de38d5031b668fde459a80a7e5 # v1.51.0
         if: ${{ matrix.platform.ft }}
@@ -94,20 +85,9 @@ jobs:
           args: --release --out dist -i python${{ inputs.free-threaded-python }} ${{ matrix.platform.target != 'x86' && matrix.platform.target != 'armv7' && inputs.additional-free-threaded-python && format('python{0}', inputs.additional-free-threaded-python) || '' }}
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
-          manylinux: auto
-          docker-options: >
-            ${{ matrix.platform.target == 'armv7' && '--env RING_PREGENERATE_ASM=false' || '' }}
-          before-script-linux: |
-            if command -v apt-get &> /dev/null; then
-                apt-get update && apt-get install libssl-dev libatomic-ops-dev -y
-            elif command -v yum &> /dev/null; then
-                yum install openssl-devel perl-IPC-Cmd -y
-            else
-                echo "Neither apt-get nor yum is installed. Please install a package manager."
-                exit 1
-            fi
+          manylinux: ${{ matrix.platform.manylinux }}
       - name: Upload wheels
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: wheels-linux-${{ matrix.platform.target }}
           path: ${{ inputs.folder }}/dist
@@ -128,8 +108,8 @@ jobs:
           - runner: ubuntu-22.04
             target: armv7
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
-      - uses: chainguard-actions/actions-setup-python@64d43abab37098f001c33499cf9c74a158ff0cfc # v6.3.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
         with:
           python-version: 3.x
       - name: Build wheels
@@ -150,7 +130,7 @@ jobs:
           maturin-version: ${{ inputs.free-threaded-maturin }}
           manylinux: musllinux_1_2
       - name: Upload wheels
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: wheels-musllinux-${{ matrix.platform.target }}
           path: ${{ inputs.folder }}/dist
@@ -168,8 +148,8 @@ jobs:
           # - runner: windows-latest
           #   target: x86
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
-      - uses: chainguard-actions/actions-setup-python@64d43abab37098f001c33499cf9c74a158ff0cfc # v6.3.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
         with:
           python-version: 3.x
           architecture: ${{ matrix.platform.target }}
@@ -188,7 +168,7 @@ jobs:
       #     sccache: 'false'
       #     working-directory: truss-transfer
       - name: Upload wheels
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: wheels-windows-${{ matrix.platform.target }}
           path: ${{ inputs.folder }}/dist
@@ -205,8 +185,8 @@ jobs:
           - runner: macos-15
             target: aarch64
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
-      - uses: chainguard-actions/actions-setup-python@64d43abab37098f001c33499cf9c74a158ff0cfc # v6.3.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
         with:
           python-version: 3.x
       - name: Build wheels
@@ -218,7 +198,7 @@ jobs:
           sccache: "false"
       - name: Install free-threaded Python
         if: inputs.free-threaded-python != '3.13t'
-        uses: chainguard-actions/actions-setup-python@64d43abab37098f001c33499cf9c74a158ff0cfc # v6.3.0
+        uses: chainguard-actions/actions-setup-python@0da0320881f1ca4ae313c5c241535edf62047a40 # v7.1.0
         with:
           python-version: |
             ${{ inputs.additional-free-threaded-python }}
@@ -232,7 +212,7 @@ jobs:
           sccache: "false"
           maturin-version: ${{ inputs.free-threaded-maturin }}
       - name: Upload wheels
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: wheels-macos-${{ matrix.platform.target }}
           path: ${{ inputs.folder }}/dist
@@ -240,7 +220,7 @@ jobs:
   sdist:
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Build sdist
         uses: chainguard-actions/PyO3-maturin-action@23815a064f2267de38d5031b668fde459a80a7e5 # v1.51.0
         with:
@@ -248,7 +228,7 @@ jobs:
           command: sdist
           args: --out dist
       - name: Upload sdist
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: wheels-sdist
           path: ${{ inputs.folder }}/dist
@@ -267,8 +247,8 @@ jobs:
       # Used to generate artifact attestation
       attestations: write
     steps:
-      - uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+      - uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
       - name: Generate artifact attestation
-        uses: chainguard-actions/actions-attest-build-provenance@0699c27a1665715521269f386b1e718f6f1d861b # v1.4.4
+        uses: chainguard-actions/actions-attest-build-provenance@e525ec1a4156b85024a67fd8acc21021e8a3c9b6 # v4.2.2
         with:
           subject-path: "wheels-*/*"

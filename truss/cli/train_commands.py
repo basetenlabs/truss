@@ -36,6 +36,7 @@ from truss.cli.train.workstation import (
     SUPPORTED_WORKSTATION_ACCELERATORS,
     build_workstation_project,
     copy_workstation_templates,
+    default_gpus_per_node,
     workstation_ssh_hostnames,
 )
 from truss.cli.utils import common
@@ -1289,7 +1290,7 @@ def _print_workstation_json(
     "--gpu-count",
     type=click.IntRange(1, 8),
     default=None,
-    help="Number of GPUs (1-8, default: 1). Mutually exclusive with --node-count.",
+    help="Number of GPUs per node (1-8, default: 1, or a full node with --node-count).",
 )
 @click.option(
     "--project-id",
@@ -1302,7 +1303,7 @@ def _print_workstation_json(
     "node_count",
     type=click.IntRange(1, 1024),
     default=None,
-    help="Number of nodes (each with 8 GPUs). Mutually exclusive with --gpu-count.",
+    help="Number of nodes, for a multi-node SLURM workstation.",
 )
 @click.option(
     "--orchestrator",
@@ -1390,18 +1391,15 @@ def workstation(
 
     from truss_train.public_api import push
 
-    if gpu_count is not None and node_count is not None:
-        raise click.UsageError("--gpu-count and --node-count are mutually exclusive.")
-
+    accelerator = accelerator.upper()
     if node_count is not None:
-        # SLURM mode: each node gets 8 GPUs
-        gpu_count = 8
+        # SLURM mode: default to a full node
+        gpu_count = gpu_count or default_gpus_per_node(accelerator)
     else:
         # Single-node mode
         gpu_count = gpu_count or 1
         node_count = 1
 
-    accelerator = accelerator.upper()
     if not project_id:
         project_id = f"workstation-{accelerator}"
 

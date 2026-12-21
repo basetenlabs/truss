@@ -7,8 +7,6 @@ on:
       - master
     paths:
       - "truss-transfer/**"
-    tags:
-      - "*"
   pull_request:
     paths:
       - "truss-transfer/**"
@@ -30,7 +28,8 @@ jobs:
   publish-pypi:
     name: Publish truss-transfer to PyPI
     needs: build-package
-    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi) }}
+    # Publish only when run by hand; the pypi environment allows main and release.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_pypi }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -39,7 +38,7 @@ jobs:
       id-token: write
     steps:
       - name: Download distributions
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           pattern: wheels-*
           path: dist

@@ -390,6 +390,10 @@ def test_validate_mem_spec(mem_spec, expected_valid, memory_in_bytes):
             "RTX_PRO_6000",
             AcceleratorSpec(accelerator=Accelerator.RTX_PRO_6000, count=1),
         ),
+        (
+            "RTX_PRO_6000_48GB_GFX",
+            AcceleratorSpec(accelerator=Accelerator.RTX_PRO_6000_48GB_GFX, count=1),
+        ),
         ("B300", AcceleratorSpec(accelerator=Accelerator.B300, count=1)),
         ("GB300:4", AcceleratorSpec(accelerator=Accelerator.GB300, count=4)),
     ],
@@ -1000,6 +1004,53 @@ def test_from_yaml_secrets_as_dict():
     assert config.to_dict(verbose=False)["secrets"] == {"foo": None, "bar": "baz"}
 
 
+@pytest.mark.parametrize(
+    "runtime_secrets, defaults",
+    [(["foo", "bar"], {"foo": None, "bar": None}), ([], {})],
+)
+def test_from_yaml_runtime_secrets(tmp_path, runtime_secrets, defaults):
+    yaml_path = tmp_path / "config.yaml"
+    yaml_path.write_text(yaml.safe_dump({"runtime_secrets": runtime_secrets}))
+
+    config = TrussConfig.from_yaml(yaml_path)
+    config.validate_forbid_extra()
+    assert config.runtime_secrets == runtime_secrets
+    assert config.secret_defaults() == defaults
+    assert config.to_dict(verbose=False)["runtime_secrets"] == runtime_secrets
+    assert TrussConfig.from_dict(config.to_dict()).runtime_secrets == runtime_secrets
+    assert config.clone().to_dict(verbose=False) == config.to_dict(verbose=False)
+
+
+@pytest.mark.parametrize("runtime_secrets", [{"foo": None}, {"foo": "bar"}, "foo"])
+def test_runtime_secrets_accepts_only_a_list(runtime_secrets):
+    with pytest.raises(pydantic.ValidationError):
+        TrussConfig.from_dict({"runtime_secrets": runtime_secrets})
+
+
+def test_runtime_secrets_omitted_by_default():
+    config = TrussConfig.from_dict({"secrets": ["foo"]})
+    assert config.runtime_secrets is None
+    assert "runtime_secrets" not in config.to_dict(verbose=False)
+    assert config.clone().secrets == ["foo"]
+
+
+@pytest.mark.parametrize("secrets", [["foo"], {"foo": None}])
+def test_secrets_and_runtime_secrets_are_exclusive(secrets):
+    with pytest.raises(
+        pydantic.ValidationError, match="only one of `secrets` and `runtime_secrets`"
+    ):
+        TrussConfig.from_dict({"secrets": secrets, "runtime_secrets": ["foo"]})
+
+
+@pytest.mark.parametrize("runtime_secrets", [[], ["foo"]])
+def test_runtime_secrets_accepted_for_bis_llm(runtime_secrets):
+    config = TrussConfig.model_validate(
+        {"bis_llm": {"config": {}}, "runtime_secrets": runtime_secrets}
+    )
+
+    assert config.runtime_secrets == runtime_secrets
+
+
 def test_from_yaml_python_version():
     invalid_py_version_data = {
         "description": "this is a test",
@@ -1403,6 +1454,23 @@ def test_docker_server_no_build_allows_install_fields():
             "build_commands": ["echo hi"],
         }
     )
+
+
+def test_docker_server_no_build_predict_endpoint(recwarn):
+    base = {k: v for k, v in _DOCKER_SERVER.items() if k != "predict_endpoint"}
+    cfg = TrussConfig.model_validate({"docker_server": {**base, "no_build": True}})
+    assert cfg.docker_server and cfg.docker_server.predict_endpoint is None
+    assert not [w for w in recwarn if issubclass(w.category, FutureWarning)]
+
+    with pytest.warns(FutureWarning, match="native_predict_endpoint"):
+        TrussConfig.model_validate(
+            {"docker_server": {**_DOCKER_SERVER, "no_build": True}}
+        )
+
+    for extra in ({}, {"no_build": False}, {"no_build_with_start_script": True}):
+        payload = {"docker_server": {**base, **extra}, "base_image": _BASE_IMAGE}
+        with pytest.raises(ValueError, match="predict_endpoint is required"):
+            TrussConfig.model_validate(payload)
 
 
 def test_docker_server_rejects_no_build_with_start_script_and_no_build():
@@ -3050,3 +3118,92 @@ def test_dockerfile_rendered_fields_reject_unsafe_secret_mount_paths():
 def test_dockerfile_rendered_fields_checked_for_python_constructed_config():
     with pytest.raises(pydantic.ValidationError, match="base_image.image"):
         TrussConfig(base_image=BaseImage(image="img:1\nRUN echo injected"))
+
+
+@pytest.mark.parametrize(
+    "field", ["data_dir", "model_module_dir", "bundled_packages_dir"]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "../../../.ssh",
+        "packages/../../escape",
+        "..",
+        "..\\..\\.ssh",
+        "/home/user/.ssh",
+        "\\\\server\\share",
+        "C:\\Users\\me",
+        "C:relative",
+        "\\x\\.ssh",
+        "\\Users\\victim\\.ssh",
+        "/",
+        "\\",
+        ".",
+        "./",
+        "./.",
+        "...",
+        ".. ",
+        " ..",
+        "packages/.. /x",
+        "packages\x00",
+        "pack\nages",
+        "",
+        "  ",
+    ],
+)
+def test_truss_dirs_reject_paths_outside_truss(field, value):
+    with pytest.raises(pydantic.ValidationError, match=field):
+        TrussConfig.from_dict({field: value})
+
+
+@pytest.mark.parametrize(
+    "field", ["data_dir", "model_module_dir", "bundled_packages_dir"]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "packages",
+        "src/packages",
+        "./packages",
+        "my..dir",
+        "packages/",
+        ".hidden",
+        "a.b",
+    ],
+)
+def test_truss_dirs_accept_relative_paths(field, value):
+    assert getattr(TrussConfig.from_dict({field: value}), field) == value
+
+
+@pytest.mark.parametrize("value", [".", "./", "./."])
+def test_model_module_dir_root_rejected_when_model_py_is_loaded(value):
+    with pytest.raises(pydantic.ValidationError, match="docker_server"):
+        TrussConfig.from_dict({"model_module_dir": value})
+
+
+@pytest.mark.parametrize("value", [".", "./", "./."])
+def test_model_module_dir_root_allowed_with_docker_server(value):
+    config = TrussConfig.from_dict(
+        {"model_module_dir": value, "docker_server": _DOCKER_SERVER}
+    )
+    assert config.model_module_dir == value
+
+
+@pytest.mark.parametrize("value", [".", "./", "./."])
+def test_model_module_dir_root_allowed_with_trt_llm(trtllm_config, value):
+    config = TrussConfig.from_dict({**trtllm_config, "model_module_dir": value})
+    assert config.model_module_dir == value
+
+
+@pytest.mark.parametrize("field", ["data_dir", "bundled_packages_dir"])
+def test_other_truss_dirs_reject_root_with_docker_server(field):
+    with pytest.raises(pydantic.ValidationError, match=field):
+        TrussConfig.from_dict({field: ".", "docker_server": _DOCKER_SERVER})
+
+
+@pytest.mark.parametrize("value", ["../x", "/abs", ".. "])
+def test_model_module_dir_escape_rejected_with_docker_server(value):
+    with pytest.raises(pydantic.ValidationError, match="model_module_dir"):
+        TrussConfig.from_dict(
+            {"model_module_dir": value, "docker_server": _DOCKER_SERVER}
+        )

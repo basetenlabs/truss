@@ -42,6 +42,10 @@ jobs:
             build: yarn build --target x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
           - host: windows-latest
+            # aws-lc-sys assembles its 32-bit x86 code with NASM.
+            setup: |
+              choco install nasm -y --no-progress
+              echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
             build: |
               yarn build --target i686-pc-windows-msvc
               yarn test
@@ -62,9 +66,6 @@ jobs:
             target: aarch64-unknown-linux-gnu
             docker: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-debian-aarch64
             build: yarn build --target aarch64-unknown-linux-gnu
-          # TODO: enable again
-          #   crypto/ct/ct_log.c:166:15: error: use of undeclared identifier 'ssl'
-          #     <command line>:18:21: note: expanded from macro 'OPENSSLDIR'
           - host: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
             setup: |
@@ -80,13 +81,9 @@ jobs:
           - host: ubuntu-latest
             target: armv7-linux-androideabi
             build: yarn build --target armv7-linux-androideabi
-          # - host: ubuntu-latest
-          #   target: aarch64-unknown-linux-musl
-          #   docker: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-alpine
-          #   build: |-
-          #     set -e &&
-          #     rustup target add aarch64-unknown-linux-musl &&
-          #     yarn build --target aarch64-unknown-linux-musl
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            build: yarn build --cross-compile --target aarch64-unknown-linux-musl
 
           - host: windows-latest
             target: aarch64-pc-windows-msvc
@@ -100,22 +97,24 @@ jobs:
     name: stable - ${{ matrix.settings.target }} - node@20
     runs-on: ${{ matrix.settings.host }}
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Setup node
-        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         if: ${{ !matrix.settings.docker }}
         with:
           node-version: 20
           cache: yarn
           cache-dependency-path: baseten-performance-client/node_bindings/yarn.lock
       - name: Install
-        uses: chainguard-actions/dtolnay-rust-toolchain@7b7b95556805186e9eb5b44efdafea3a47dbaa56 # v1
+        uses: chainguard-actions/actions-rust-lang-setup-rust-toolchain@16b7ac9647c85f1db0d7e9dda7a9903702f4b3d2 # v2.0.1
         if: ${{ !matrix.settings.docker }}
         with:
           toolchain: stable
-          targets: ${{ matrix.settings.target }}
+          target: ${{ matrix.settings.target }}
+          cache: false
+          build-warnings: ""
       - name: Cache cargo
-        uses: chainguard-actions/actions-cache@1a492a110f951652a0d2d3327bc20ee36867788e # v4
+        uses: chainguard-actions/actions-cache@46c2783c2418d3de33490be27a0d86c6268bc4fd # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -125,7 +124,7 @@ jobs:
             target/
           key: ${{ matrix.settings.target }}-cargo-${{ matrix.settings.host }}
       - uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
-        if: ${{ matrix.settings.target == 'armv7-unknown-linux-gnueabihf' || matrix.settings.target == 'armv7-unknown-linux-musleabihf' }}
+        if: ${{ matrix.settings.target == 'armv7-unknown-linux-gnueabihf' || matrix.settings.target == 'armv7-unknown-linux-musleabihf' || matrix.settings.target == 'aarch64-unknown-linux-musl' }}
         with:
           version: 0.13.0
       - name: Setup toolchain
@@ -139,7 +138,7 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Setup node x86
-        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         if: matrix.settings.target == 'i686-pc-windows-msvc'
         with:
           node-version: 20
@@ -166,7 +165,7 @@ jobs:
             bash -c '
               set -euo pipefail
               if command -v apk &> /dev/null; then
-                apk add --no-cache curl perl openssl-dev build-base
+                apk add --no-cache curl build-base
               elif command -v apt-get &> /dev/null; then
                 # Use HTTPS for Ubuntu archive and security downloads.
                 for apt_sources in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
@@ -177,15 +176,11 @@ jobs:
                       "$apt_sources"
                   fi
                 done
-                apt-get update && apt-get install -y curl libssl-dev libatomic-ops-dev
-                # Reuse preinstalled Perl when the required build module is available.
-                if ! perl -MIPC::Cmd -e 1 > /dev/null 2>&1; then
-                  apt-get install -y perl
-                fi
+                apt-get update && apt-get install -y curl libatomic-ops-dev
               elif command -v yum &> /dev/null; then
-                yum install curl openssl-devel devtoolset-10-libatomic-devel perl-IPC-Cmd -y
+                yum install curl devtoolset-10-libatomic-devel -y
               else
-                echo "Unsupported package manager. Please install perl and openssl-dev manually."
+                echo "Unsupported package manager."
                 exit 1
               fi
               if command -v rustup &> /dev/null; then
@@ -213,7 +208,7 @@ jobs:
           find . -name "*.node" -type f
         shell: bash
       - name: Upload artifact
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: bindings-${{ matrix.settings.target }}
           path: |
@@ -226,7 +221,7 @@ jobs:
     if: false # we currently do not compile this
     name: Build FreeBSD
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Build
         id: build
         uses: cross-platform-actions/action@b2e15da1e667187766fff4945d20b98ac7055576 # v0.24.0
@@ -268,7 +263,7 @@ jobs:
           find . -name "*.node" -type f
         shell: bash
       - name: Upload artifact
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: bindings-freebsd
           path: |
@@ -293,9 +288,9 @@ jobs:
           - '20'
     runs-on: ${{ matrix.settings.host }}
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Setup node
-        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: yarn
@@ -304,7 +299,7 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Download artifacts
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-${{ matrix.settings.target }}
           path: baseten-performance-client/node_bindings
@@ -329,9 +324,9 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Setup node
-        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: yarn
@@ -339,7 +334,7 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Download artifacts
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-x86_64-unknown-linux-gnu
           path: baseten-performance-client/node_bindings
@@ -360,9 +355,9 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Setup node
-        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: yarn
@@ -372,7 +367,7 @@ jobs:
           yarn config set supportedArchitectures.libc "musl"
           yarn install
       - name: Download artifacts
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-x86_64-unknown-linux-musl
           path: baseten-performance-client/node_bindings
@@ -383,7 +378,6 @@ jobs:
         run: docker run --rm -v $(pwd):/build -w /build/ node:${{ matrix.node }}-alpine sh -c "cp baseten-performance-client/node_bindings/*.node . && yarn test"
   test-linux-aarch64-gnu-binding:
     name: Test bindings on aarch64-unknown-linux-gnu - node@${{ matrix.node }}
-    if: false # relative path issue.
     needs:
       - build
     strategy:
@@ -394,65 +388,80 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - name: Setup node
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: yarn
+          cache-dependency-path: baseten-performance-client/node_bindings/yarn.lock
+      - name: Install dependencies
+        run: |
+          yarn config set supportedArchitectures.cpu "arm64"
+          yarn config set supportedArchitectures.libc "glibc"
+          yarn install
       - name: Download artifacts
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-aarch64-unknown-linux-gnu
           path: baseten-performance-client/node_bindings
       - name: List packages
         run: ls -R .
         shell: bash
-      - name: Install dependencies
-        run: |
-          yarn config set supportedArchitectures.cpu "arm64"
-          yarn config set supportedArchitectures.libc "glibc"
-          yarn install
       - name: Set up QEMU
-        uses: chainguard-actions/docker-setup-qemu-action@d40f3f46f039b23a2d9d13c16b9aee07ad52e5b2 # v3
+        uses: chainguard-actions/docker-setup-qemu-action@93beaf39dafe3662779d77874be5e60f4b7250c1 # v4.4.0
         with:
           platforms: arm64
-      - run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
       - name: Setup and run tests
         run: |
           docker run --rm --platform linux/arm64 \
-            -v ${{ github.workspace }}:/build -w /build/ \
+            -v $(pwd):/build -w /build/ \
             node:${{ matrix.node }}-slim \
-            bash -c 'set -e && cp baseten_performance_client/node_bindings/*.node . && yarn test && ls -la'
+            bash -c 'set -e && cp baseten-performance-client/node_bindings/*.node . && yarn test'
   test-linux-aarch64-musl-binding:
-    if: false # TODO: we don't compile for this yet
     name: Test bindings on aarch64-unknown-linux-musl - node@${{ matrix.node }}
     needs:
       - build
+    strategy:
+      fail-fast: false
+      matrix:
+        node:
+          - '18'
+          - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - name: Setup node
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: yarn
+          cache-dependency-path: baseten-performance-client/node_bindings/yarn.lock
+      - name: Install dependencies
+        run: |
+          yarn config set supportedArchitectures.cpu "arm64"
+          yarn config set supportedArchitectures.libc "musl"
+          yarn install
       - name: Download artifacts
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-aarch64-unknown-linux-musl
           path: baseten-performance-client/node_bindings
       - name: List packages
         run: ls -R .
         shell: bash
-      - name: Install dependencies
-        run: |
-          yarn config set supportedArchitectures.cpu "arm64"
-          yarn config set supportedArchitectures.libc "musl"
-          yarn install
       - name: Set up QEMU
-        uses: chainguard-actions/docker-setup-qemu-action@d40f3f46f039b23a2d9d13c16b9aee07ad52e5b2 # v3
+        uses: chainguard-actions/docker-setup-qemu-action@93beaf39dafe3662779d77874be5e60f4b7250c1 # v4.4.0
         with:
           platforms: arm64
-      - run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
       - name: Setup and run tests
         run: |
           docker run --rm --platform linux/arm64 \
-            -v ${{ github.workspace }}:/build -w /build/ \
-            node:lts-alpine \
-            sh -c 'set -e && cp baseten_performance_client/node_bindings/*.node . && yarn test'
+            -v $(pwd):/build -w /build/ \
+            node:${{ matrix.node }}-alpine \
+            sh -c 'set -e && cp baseten-performance-client/node_bindings/*.node . && yarn test'
   test-linux-arm-gnueabihf-binding:
-    if: false # relative path issue.
+    if: false # armv7 build links Ubuntu 24.04 glibc, newer than node bullseye-slim
     name: Test bindings on armv7-unknown-linux-gnueabihf - node@${{ matrix.node }}
     needs:
       - build
@@ -464,30 +473,36 @@ jobs:
           - '20'
     runs-on: ubuntu-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - name: Setup node
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: yarn
+          cache-dependency-path: baseten-performance-client/node_bindings/yarn.lock
+      - name: Install dependencies
+        run: |
+          yarn config set supportedArchitectures.cpu "arm"
+          yarn config set supportedArchitectures.libc "glibc"
+          yarn install
       - name: Download artifacts
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-armv7-unknown-linux-gnueabihf
           path: baseten-performance-client/node_bindings
       - name: List packages
         run: ls -R .
         shell: bash
-      - name: Install dependencies
-        run: |
-          yarn config set supportedArchitectures.cpu "arm"
-          yarn install
       - name: Set up QEMU
-        uses: chainguard-actions/docker-setup-qemu-action@d40f3f46f039b23a2d9d13c16b9aee07ad52e5b2 # v3
+        uses: chainguard-actions/docker-setup-qemu-action@93beaf39dafe3662779d77874be5e60f4b7250c1 # v4.4.0
         with:
           platforms: arm
-      - run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
       - name: Setup and run tests
         run: |
           docker run --rm --platform linux/arm/v7 \
-            -v ${{ github.workspace }}:/build -w /build/ \
+            -v $(pwd):/build -w /build/ \
             node:${{ matrix.node }}-bullseye-slim \
-            bash -c 'set -e && cp baseten_performance_client/node_bindings/*.node . && yarn test && ls -la'
+            bash -c 'set -e && cp baseten-performance-client/node_bindings/*.node . && yarn test'
   universal-macOS:
     if: true # we currently do not compile this
     name: Build universal macOS binary
@@ -495,9 +510,9 @@ jobs:
       - build
     runs-on: macos-latest
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
       - name: Setup node
-        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         with:
           node-version: 20
           cache: yarn
@@ -505,12 +520,12 @@ jobs:
       - name: Install dependencies
         run: yarn install
       - name: Download macOS x64 artifact
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-x86_64-apple-darwin
           path: baseten-performance-client/node_bindings
       - name: Download macOS arm64 artifact
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           name: bindings-aarch64-apple-darwin
           path: baseten-performance-client/node_bindings
@@ -529,7 +544,7 @@ jobs:
           find . -name "*.node" -type f
         shell: bash
       - name: Upload artifact
-        uses: chainguard-actions/actions-upload-artifact@61ae9717c37cd5ac5fcaa5599c0dab961d043ecc # v4.6.2
+        uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: bindings-universal-apple-darwin
           path: '**/*darwin-universal.node'
@@ -551,17 +566,21 @@ jobs:
       - test-macOS-windows-binding
       - test-linux-x64-gnu-binding
       - test-linux-x64-musl-binding
+      - test-linux-aarch64-gnu-binding
+      - test-linux-aarch64-musl-binding
       - universal-macOS
 
     steps:
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup node
-        uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
+        uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         with:
           node-version: 24
+          # A publish job never restores a cache.
+          package-manager-cache: false
 
       # Trusted publishing needs npm 11.5.1 or later, which Node 24 ships.
       - name: Check the npm version
@@ -574,7 +593,7 @@ jobs:
           ' "$(npm --version)"
 
       - name: Download all artifacts
-        uses: chainguard-actions/actions-download-artifact@75db10217d80f4a4c7e15d54b2dd9adfc6c78f83 # v4.3.0
+        uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
         with:
           path: baseten-performance-client/node_bindings/artifacts
 

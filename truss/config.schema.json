@@ -628,9 +628,17 @@
           "type": "integer"
         },
         "predict_endpoint": {
-          "description": "The endpoint for inference requests. This is mapped to Baseten's /predict route.",
-          "title": "Predict Endpoint",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The endpoint for inference requests, mapped to Baseten's /predict route. Required when no_build is not true.",
+          "title": "Predict Endpoint"
         },
         "readiness_endpoint": {
           "description": "The endpoint for readiness probes. Determines when the container can accept traffic.",
@@ -684,7 +692,6 @@
       },
       "required": [
         "server_port",
-        "predict_endpoint",
         "readiness_endpoint",
         "liveness_endpoint"
       ],
@@ -969,7 +976,7 @@
         },
         "disable_scraping": {
           "default": false,
-          "description": "If true, Baseten doesn't scrape this deployment's metrics endpoint, which turns off metrics export and engine metric graphs for it.",
+          "description": "If true, Baseten doesn't scrape this deployment's metrics endpoint, which turns off metrics export and engine metric graphs for it. For BIS LLM models, only metrics export is turned off.",
           "title": "Disable Scraping",
           "type": "boolean"
         }
@@ -2615,6 +2622,22 @@
       ],
       "description": "Declare names of secrets your model needs at runtime, such as API keys or access tokens. Store actual values in your organization settings.",
       "title": "Secrets"
+    },
+    "runtime_secrets": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Names of the secrets your running model can read. Mutually exclusive with 'secrets'. Requires server-side support for your organization.",
+      "title": "Runtime Secrets"
     },
     "resources": {
       "$ref": "#/$defs/Resources"

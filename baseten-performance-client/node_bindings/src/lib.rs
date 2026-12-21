@@ -616,10 +616,16 @@ pub struct HttpClientWrapper {
 #[napi]
 impl HttpClientWrapper {
   #[napi(constructor)]
-  pub fn new(http_version: Option<u8>, proxy: Option<String>) -> napi::Result<Self> {
+  pub fn new(
+    http_version: Option<u8>,
+    proxy: Option<String>,
+    use_hickory_dns: Option<bool>,
+  ) -> napi::Result<Self> {
     let http_version = http_version.unwrap_or(1);
-    let inner =
-      HttpClientWrapperRs::new(http_version, proxy).map_err(convert_core_error_to_napi_error)?;
+    let use_hickory_dns =
+      use_hickory_dns.unwrap_or_else(baseten_performance_client_core::default_use_hickory_dns);
+    let inner = HttpClientWrapperRs::new(http_version, proxy, use_hickory_dns)
+      .map_err(convert_core_error_to_napi_error)?;
     Ok(Self { inner })
   }
 }
