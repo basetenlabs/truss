@@ -1456,6 +1456,23 @@ def test_docker_server_no_build_allows_install_fields():
     )
 
 
+def test_docker_server_no_build_predict_endpoint(recwarn):
+    base = {k: v for k, v in _DOCKER_SERVER.items() if k != "predict_endpoint"}
+    cfg = TrussConfig.model_validate({"docker_server": {**base, "no_build": True}})
+    assert cfg.docker_server and cfg.docker_server.predict_endpoint is None
+    assert not [w for w in recwarn if issubclass(w.category, FutureWarning)]
+
+    with pytest.warns(FutureWarning, match="native_predict_endpoint"):
+        TrussConfig.model_validate(
+            {"docker_server": {**_DOCKER_SERVER, "no_build": True}}
+        )
+
+    for extra in ({}, {"no_build": False}, {"no_build_with_start_script": True}):
+        payload = {"docker_server": {**base, **extra}, "base_image": _BASE_IMAGE}
+        with pytest.raises(ValueError, match="predict_endpoint is required"):
+            TrussConfig.model_validate(payload)
+
+
 def test_docker_server_rejects_no_build_with_start_script_and_no_build():
     with pytest.raises(ValueError, match="cannot both be true"):
         TrussConfig.model_validate(

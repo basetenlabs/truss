@@ -628,9 +628,17 @@
           "type": "integer"
         },
         "predict_endpoint": {
-          "description": "The endpoint for inference requests. This is mapped to Baseten's /predict route.",
-          "title": "Predict Endpoint",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The endpoint for inference requests, mapped to Baseten's /predict route. Required when no_build is not true.",
+          "title": "Predict Endpoint"
         },
         "readiness_endpoint": {
           "description": "The endpoint for readiness probes. Determines when the container can accept traffic.",
@@ -684,7 +692,6 @@
       },
       "required": [
         "server_port",
-        "predict_endpoint",
         "readiness_endpoint",
         "liveness_endpoint"
       ],
