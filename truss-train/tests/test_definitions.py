@@ -567,9 +567,11 @@ def test_runtime_secrets_serialize(names):
         ),
     )
 
-    runtime = job.model_dump()["runtime"]
+    payload = job.model_dump()
+    runtime = payload["runtime"]
     assert runtime["runtime_secrets"] == names
     assert runtime["environment_variables"] == {"TOKEN": {"name": "model_token"}}
+    assert TrainingJob.model_validate(payload).runtime.runtime_secrets == names
 
 
 def test_runtime_secrets_omitted_by_default():
