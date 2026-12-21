@@ -2101,10 +2101,6 @@ class TrussConfig(custom_types.ConfigModel):
             raise ValueError(
                 "Please ensure that only one of `secrets` and `runtime_secrets` is specified"
             )
-        if self.bis_llm is not None and self.runtime_secrets is not None:
-            raise ValueError(
-                "`runtime_secrets` is not supported for BIS-LLM models; use `secrets`"
-            )
         return self
 
     @pydantic.model_validator(mode="after")
