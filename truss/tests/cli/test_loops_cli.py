@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -271,10 +272,14 @@ def test_deactivate_rejects_both_run_id_and_deployment_id(mock_remote):
     mock_remote.api.deactivate_loops_deployment.assert_not_called()
 
 
-def _invoke(args, mock_remote):
+def _invoke(args, mock_remote, separate_stderr=False):
     env = os.environ.copy()
     env["COLUMNS"] = "200"
-    runner = CliRunner(env=env)
+    runner_kwargs = {}
+    # Older click mixes stderr into result.stdout unless told not to.
+    if separate_stderr and "mix_stderr" in inspect.signature(CliRunner).parameters:
+        runner_kwargs["mix_stderr"] = False
+    runner = CliRunner(env=env, **runner_kwargs)
     with patch(
         "truss.remote.remote_factory.RemoteFactory.create", return_value=mock_remote
     ):
@@ -936,6 +941,7 @@ def test_checkpoints_deploy_json_output(mock_remote):
                 "json",
             ],
             mock_remote,
+            separate_stderr=True,
         )
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {
@@ -969,6 +975,7 @@ def test_checkpoints_deploy_json_dry_run_includes_truss_config(mock_remote):
                 "json",
             ],
             mock_remote,
+            separate_stderr=True,
         )
     assert result.exit_code == 0, result.output
     # The config replaces the YAML text mode prints, so stdout is the JSON alone.

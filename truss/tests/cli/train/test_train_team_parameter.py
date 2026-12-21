@@ -11,6 +11,7 @@ This test suite covers all 8 scenarios for team resolution in truss train push:
 8. --team NOT PROVIDED: User has exactly one team, existing project exists in different team
 """
 
+import inspect
 import json
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -473,7 +474,11 @@ class TestTeamParameter:
                 mock_import_project, self._create_mock_training_project()
             )
             mock_watcher.return_value.watch.return_value = []
-            result = CliRunner().invoke(
+            runner_kwargs = {}
+            # Older click mixes stderr into result.stdout unless told not to.
+            if "mix_stderr" in inspect.signature(CliRunner).parameters:
+                runner_kwargs["mix_stderr"] = False
+            result = CliRunner(**runner_kwargs).invoke(
                 truss_cli,
                 [
                     "train",

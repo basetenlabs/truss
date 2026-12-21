@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 from unittest.mock import Mock, call, mock_open, patch
@@ -590,7 +591,11 @@ class TestExamplesFromIndex:
 
 
 def _invoke_init(*args):
-    return CliRunner().invoke(truss_cli, ["train", "init", *args])
+    runner_kwargs = {}
+    # Older click mixes stderr into result.stdout unless told not to.
+    if "mix_stderr" in inspect.signature(CliRunner).parameters:
+        runner_kwargs["mix_stderr"] = False
+    return CliRunner(**runner_kwargs).invoke(truss_cli, ["train", "init", *args])
 
 
 def test_init_json_list_examples():
@@ -650,5 +655,5 @@ def test_init_text_skips_missing_examples(tmp_path):
 
     # Text mode keeps its behavior: report the skipped example and exit 0.
     assert result.exit_code == 0, result.output
-    assert "Example b not found" in result.output
-    assert "Training directory for a initialized" in result.output
+    assert "Example b not found" in result.stderr
+    assert "Training directory for a initialized" in result.stdout

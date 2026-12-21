@@ -1,3 +1,4 @@
+import inspect
 import json
 import sys
 
@@ -13,14 +14,22 @@ from truss.cli.utils.output import json_command, print_json
 @click.option("--fail", is_flag=True)
 @json_command
 def _command(output_format: str, fail: bool) -> None:
-    print("stray")
+    # Flushed because older click's runner reads its stderr capture unflushed.
+    print("stray", flush=True)
     if fail:
         raise RuntimeError("boom")
     print_json({"ok": True})
 
 
+def _runner() -> CliRunner:
+    # Older click mixes stderr into result.stdout unless told not to.
+    if "mix_stderr" in inspect.signature(CliRunner).parameters:
+        return CliRunner(mix_stderr=False)
+    return CliRunner()
+
+
 def test_json_mode_sends_stray_output_to_stderr():
-    result = CliRunner().invoke(_command, ["--output-format", "json"])
+    result = _runner().invoke(_command, ["--output-format", "json"])
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"ok": True}
@@ -28,7 +37,7 @@ def test_json_mode_sends_stray_output_to_stderr():
 
 
 def test_json_mode_reports_errors_on_stdout():
-    result = CliRunner().invoke(_command, ["--output-format", "json", "--fail"])
+    result = _runner().invoke(_command, ["--output-format", "json", "--fail"])
 
     assert result.exit_code == 1
     assert json.loads(result.stdout) == {"error": {"message": "boom"}}
@@ -47,7 +56,7 @@ def test_json_mode_restores_stdout():
 
 
 def test_text_mode_is_passthrough():
-    result = CliRunner().invoke(_command, [])
+    result = _runner().invoke(_command, [])
 
     assert result.exit_code == 0, result.output
     assert result.stdout.startswith("stray\n")

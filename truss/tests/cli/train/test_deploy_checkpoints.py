@@ -1,3 +1,4 @@
+import inspect
 import json
 from unittest.mock import MagicMock, patch
 
@@ -520,7 +521,11 @@ def test_deploy_checkpoints_json_output(tmp_path):
             "truss.cli.train_commands.train_cli.print_deploy_checkpoints_success_message"
         ) as mock_success,
     ):
-        result = CliRunner().invoke(
+        runner_kwargs = {}
+        # Older click mixes stderr into result.stdout unless told not to.
+        if "mix_stderr" in inspect.signature(CliRunner).parameters:
+            runner_kwargs["mix_stderr"] = False
+        result = CliRunner(**runner_kwargs).invoke(
             truss_cli,
             [
                 "train",
