@@ -1463,7 +1463,9 @@ def test_docker_server_no_build_predict_endpoint(recwarn):
     assert not [w for w in recwarn if issubclass(w.category, FutureWarning)]
 
     with pytest.warns(FutureWarning, match="native_predict_endpoint"):
-        TrussConfig.model_validate({"docker_server": {**_DOCKER_SERVER, "no_build": True}})
+        TrussConfig.model_validate(
+            {"docker_server": {**_DOCKER_SERVER, "no_build": True}}
+        )
 
     for extra in ({}, {"no_build": False}, {"no_build_with_start_script": True}):
         payload = {"docker_server": {**base, **extra}, "base_image": _BASE_IMAGE}
