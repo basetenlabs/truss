@@ -164,7 +164,7 @@ class ModelContainerPatchApplier:
             item = ExternalDataItem.from_dict(external_data_patch.item)  # type: ignore[attr-defined]
 
         if action == Action.REMOVE:
-            filepath = self._data_dir / item.local_data_path
+            filepath = _external_data_path(self._data_dir, item.local_data_path)
             if not filepath.exists():
                 self._app_logger.warning(
                     f"Could not delete file {filepath}: not found."
@@ -176,6 +176,27 @@ class ModelContainerPatchApplier:
             download_external_data(ExternalData([item]), self._data_dir)
         else:
             raise ValueError(f"Unknown patch action {action}")
+
+
+def _external_data_path(data_dir: Path, local_data_path: str) -> Path:
+    """Returns the path of an external data item under ``data_dir``.
+
+    ``local_data_path`` comes from the request body of the control server's
+    ``/control/patch`` endpoint, so a value such as ``../config.yaml`` (or an
+    absolute path, which ``/`` join would leave unchanged) must not be allowed
+    to delete files outside the data directory.
+
+    The check is lexical: ``..`` is normalized away and symlinks are not
+    resolved, so data under a symlinked subdirectory can still be removed.
+    """
+    abs_data_dir = Path(os.path.abspath(data_dir))
+    path = Path(os.path.abspath(data_dir / local_data_path))
+    if abs_data_dir not in path.parents:
+        raise ValueError(
+            f"Invalid external data path {local_data_path!r}: points outside "
+            f"the data directory {data_dir}."
+        )
+    return path
 
 
 def _identify_uv_path() -> str:
