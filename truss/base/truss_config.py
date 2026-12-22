@@ -1529,8 +1529,9 @@ class DockerServer(custom_types.ConfigModel):
     server_port: int = pydantic.Field(
         description="The port where the server runs. Port 8080 is reserved when Truss installs its internal reverse proxy; no_build deployments can use 8080."
     )
-    predict_endpoint: str = pydantic.Field(
-        description="The endpoint for inference requests. This is mapped to Baseten's /predict route."
+    predict_endpoint: Optional[str] = pydantic.Field(
+        default=None,
+        description="The endpoint for inference requests, mapped to Baseten's /predict route. Required when no_build is not true.",
     )
     readiness_endpoint: str = pydantic.Field(
         description="The endpoint for readiness probes. Determines when the container can accept traffic."
@@ -1585,6 +1586,20 @@ class DockerServer(custom_types.ConfigModel):
             raise ValueError(
                 "docker_server.no_build and docker_server.no_build_with_start_script "
                 "cannot both be true."
+            )
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def _validate_predict_endpoint(self) -> "DockerServer":
+        if not self.no_build and self.predict_endpoint is None:
+            raise ValueError("predict_endpoint is required when no_build is not true")
+        if self.no_build and self.predict_endpoint is not None:
+            warnings.warn(
+                "docker_server.predict_endpoint has no effect with no_build: true and will be "
+                "rejected in a future release. Use model_metadata.native_predict_endpoint for "
+                "the dashboard route, or no_build_with_start_script to remap /predict.",
+                FutureWarning,
+                stacklevel=2,
             )
         return self
 
@@ -1822,6 +1837,13 @@ class TrussConfig(custom_types.ConfigModel):
         default_factory=dict,
         description="Declare names of secrets your model needs at runtime, such as API keys or access tokens. Store actual values in your organization settings.",
     )
+    runtime_secrets: Optional[list[str]] = pydantic.Field(
+        default=None,
+        description=(
+            "Names of the secrets your running model can read. Mutually exclusive with 'secrets'. "
+            "Requires server-side support for your organization."
+        ),
+    )
 
     resources: Resources = pydantic.Field(
         default_factory=Resources,
@@ -1918,9 +1940,12 @@ class TrussConfig(custom_types.ConfigModel):
 
     def secret_defaults(self) -> dict[str, Optional[str]]:
         """Secret names mapped to their config default values, None for list form."""
-        if isinstance(self.secrets, list):
-            return {name: None for name in self.secrets}
-        return dict(self.secrets)
+        secrets = (
+            self.runtime_secrets if self.runtime_secrets is not None else self.secrets
+        )
+        if isinstance(secrets, list):
+            return {name: None for name in secrets}
+        return dict(secrets)
 
     def to_dict(self, verbose: bool = True) -> dict:
         # Refresh managed deployment settings after model_copy or nested BEI edits.
@@ -2084,6 +2109,14 @@ class TrussConfig(custom_types.ConfigModel):
                 stacklevel=2,
             )
         return v
+
+    @pydantic.model_validator(mode="after")
+    def _validate_secrets_exclusive(self) -> "TrussConfig":
+        if self.secrets and self.runtime_secrets is not None:
+            raise ValueError(
+                "Please ensure that only one of `secrets` and `runtime_secrets` is specified"
+            )
+        return self
 
     @pydantic.model_validator(mode="after")
     def _validate_remote_ssh(self) -> "TrussConfig":
@@ -2337,14 +2370,10 @@ def _bei_weights(
 def bei_docker_server(
     bei: bei_config.BEIConfiguration, model_paths: list[str]
 ) -> DockerServer:
-    # Buildless: truss generates no nginx proxy, so predict_endpoint is a no-op
-    # for this server. The BEI base image serves /predict and /v1/embeddings
-    # itself; platform routing decides the external API.
     return DockerServer(
         start_command=bei.start_command(model_paths),
         no_build=True,
         server_port=8080,
-        predict_endpoint="/v1/embeddings",
         readiness_endpoint="/health",
         liveness_endpoint="/health",
     )

@@ -1004,6 +1004,53 @@ def test_from_yaml_secrets_as_dict():
     assert config.to_dict(verbose=False)["secrets"] == {"foo": None, "bar": "baz"}
 
 
+@pytest.mark.parametrize(
+    "runtime_secrets, defaults",
+    [(["foo", "bar"], {"foo": None, "bar": None}), ([], {})],
+)
+def test_from_yaml_runtime_secrets(tmp_path, runtime_secrets, defaults):
+    yaml_path = tmp_path / "config.yaml"
+    yaml_path.write_text(yaml.safe_dump({"runtime_secrets": runtime_secrets}))
+
+    config = TrussConfig.from_yaml(yaml_path)
+    config.validate_forbid_extra()
+    assert config.runtime_secrets == runtime_secrets
+    assert config.secret_defaults() == defaults
+    assert config.to_dict(verbose=False)["runtime_secrets"] == runtime_secrets
+    assert TrussConfig.from_dict(config.to_dict()).runtime_secrets == runtime_secrets
+    assert config.clone().to_dict(verbose=False) == config.to_dict(verbose=False)
+
+
+@pytest.mark.parametrize("runtime_secrets", [{"foo": None}, {"foo": "bar"}, "foo"])
+def test_runtime_secrets_accepts_only_a_list(runtime_secrets):
+    with pytest.raises(pydantic.ValidationError):
+        TrussConfig.from_dict({"runtime_secrets": runtime_secrets})
+
+
+def test_runtime_secrets_omitted_by_default():
+    config = TrussConfig.from_dict({"secrets": ["foo"]})
+    assert config.runtime_secrets is None
+    assert "runtime_secrets" not in config.to_dict(verbose=False)
+    assert config.clone().secrets == ["foo"]
+
+
+@pytest.mark.parametrize("secrets", [["foo"], {"foo": None}])
+def test_secrets_and_runtime_secrets_are_exclusive(secrets):
+    with pytest.raises(
+        pydantic.ValidationError, match="only one of `secrets` and `runtime_secrets`"
+    ):
+        TrussConfig.from_dict({"secrets": secrets, "runtime_secrets": ["foo"]})
+
+
+@pytest.mark.parametrize("runtime_secrets", [[], ["foo"]])
+def test_runtime_secrets_accepted_for_bis_llm(runtime_secrets):
+    config = TrussConfig.model_validate(
+        {"bis_llm": {"config": {}}, "runtime_secrets": runtime_secrets}
+    )
+
+    assert config.runtime_secrets == runtime_secrets
+
+
 def test_from_yaml_python_version():
     invalid_py_version_data = {
         "description": "this is a test",
@@ -1407,6 +1454,23 @@ def test_docker_server_no_build_allows_install_fields():
             "build_commands": ["echo hi"],
         }
     )
+
+
+def test_docker_server_no_build_predict_endpoint(recwarn):
+    base = {k: v for k, v in _DOCKER_SERVER.items() if k != "predict_endpoint"}
+    cfg = TrussConfig.model_validate({"docker_server": {**base, "no_build": True}})
+    assert cfg.docker_server and cfg.docker_server.predict_endpoint is None
+    assert not [w for w in recwarn if issubclass(w.category, FutureWarning)]
+
+    with pytest.warns(FutureWarning, match="native_predict_endpoint"):
+        TrussConfig.model_validate(
+            {"docker_server": {**_DOCKER_SERVER, "no_build": True}}
+        )
+
+    for extra in ({}, {"no_build": False}, {"no_build_with_start_script": True}):
+        payload = {"docker_server": {**base, **extra}, "base_image": _BASE_IMAGE}
+        with pytest.raises(ValueError, match="predict_endpoint is required"):
+            TrussConfig.model_validate(payload)
 
 
 def test_docker_server_rejects_no_build_with_start_script_and_no_build():

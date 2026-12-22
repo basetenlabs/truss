@@ -365,7 +365,9 @@ class BasetenRemote(TrussRemote):
         if config.model_metadata:
             body["model_metadata"] = config.model_metadata
         body["bdn"] = config.bdn.model_dump(exclude_none=True)
-        if config.secrets:
+        if config.runtime_secrets is not None:
+            body["runtime_secrets"] = list(config.runtime_secrets)
+        elif config.secrets:
             # Names only: a custom engine build reads its registry credentials by name.
             body["secrets"] = {name: None for name in config.secrets}
         if labels is not None:
