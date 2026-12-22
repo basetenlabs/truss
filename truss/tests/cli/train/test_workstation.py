@@ -266,6 +266,37 @@ class TestWorkstationJsonOutput:
             == availability
         )
 
+    @patch("truss_train.public_api.push")
+    @patch("truss.cli.train_commands.RemoteFactory.get_remote_team")
+    @patch("truss.cli.train_commands.RemoteFactory.create")
+    def test_rdma_sets_workstation_fabric(
+        self, mock_remote_factory, mock_get_remote_team, mock_push
+    ):
+        mock_remote_factory.return_value = self._setup_mock_remote()
+        mock_get_remote_team.return_value = None
+        mock_push.return_value = self.PUSH_RESPONSE
+
+        result = self._invoke("--rdma")
+
+        assert result.exit_code == 0, result.output
+        compute = mock_push.call_args.kwargs["config"].job.compute
+        assert compute.model_dump()["fabric"] == {"use_rdma": True}
+
+    @patch("truss_train.public_api.push")
+    @patch("truss.cli.train_commands.RemoteFactory.get_remote_team")
+    @patch("truss.cli.train_commands.RemoteFactory.create")
+    def test_no_rdma_leaves_workstation_fabric_unset(
+        self, mock_remote_factory, mock_get_remote_team, mock_push
+    ):
+        mock_remote_factory.return_value = self._setup_mock_remote()
+        mock_get_remote_team.return_value = None
+        mock_push.return_value = self.PUSH_RESPONSE
+
+        result = self._invoke()
+
+        assert result.exit_code == 0, result.output
+        assert mock_push.call_args.kwargs["config"].job.compute.fabric is None
+
     @pytest.mark.parametrize(
         ("args", "persistent_home"), [([], False), (["--persistent-home"], True)]
     )

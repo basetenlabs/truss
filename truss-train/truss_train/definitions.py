@@ -52,6 +52,15 @@ class Compute(custom_types.SafeModelNoExtra):
     memory: str = "2Gi"
     accelerator: Optional[truss_config.AcceleratorSpec] = None
     availability_model: AvailabilityModel = AvailabilityModel.STANDARD
+    fabric: Optional[truss_config.FabricRequirement] = None
+
+    @model_validator(mode="after")
+    def _validate_fabric(self) -> "Compute":
+        if self.fabric is not None and self.fabric.preferences is not None:
+            raise ValueError(
+                "Training does not support `fabric.preferences`; use `fabric.use_rdma`."
+            )
+        return self
 
     def model_dump(self, *args, **kwargs):
         data = super().model_dump(*args, **kwargs)
@@ -66,6 +75,8 @@ class Compute(custom_types.SafeModelNoExtra):
             data["availability_model"] = AvailabilityModel.SPOT.value
         else:
             data.pop("availability_model", None)
+        if self.fabric is None:
+            data.pop("fabric", None)
         return data
 
     def to_truss_config(self) -> truss_config.Resources:
@@ -75,9 +86,13 @@ class Compute(custom_types.SafeModelNoExtra):
                 memory=self.memory,
                 accelerator=self.accelerator,
                 node_count=self.node_count,
+                fabric=self.fabric,
             )
         return truss_config.Resources(
-            cpu=str(self.cpu_count), memory=self.memory, node_count=self.node_count
+            cpu=str(self.cpu_count),
+            memory=self.memory,
+            node_count=self.node_count,
+            fabric=self.fabric,
         )
 
 
