@@ -193,6 +193,11 @@ def _resolve_team_name(
     "You are responsible for checkpointing your own progress.",
 )
 @click.option(
+    "--rdma",
+    is_flag=True,
+    help="Request RDMA network devices (RoCE) for the job (overrides fabric in the config).",
+)
+@click.option(
     "--runtime-oidc",
     is_flag=True,
     help="Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container.",
@@ -211,6 +216,7 @@ def push_training_job(
     entrypoint: Optional[str],
     priority: Optional[int],
     spot: bool,
+    rdma: bool,
     runtime_oidc: bool,
 ):
     """Run a training job"""
@@ -250,6 +256,7 @@ def push_training_job(
                 entrypoint=entrypoint,
                 priority=priority,
                 spot=spot,
+                rdma=rdma,
                 runtime_oidc=runtime_oidc,
             )
 
@@ -1351,6 +1358,11 @@ def _print_workstation_json(
     help="Run on interruptible spot capacity. You are responsible for checkpointing your progress.",
 )
 @click.option(
+    "--rdma",
+    is_flag=True,
+    help="Request RDMA network devices (RoCE) for the workstation.",
+)
+@click.option(
     "--persistent-home",
     is_flag=True,
     help="Keep $HOME on the project cache so its contents outlive the workstation.",
@@ -1383,6 +1395,7 @@ def workstation(
     provided_team_name: Optional[str],
     tail: bool,
     spot: bool,
+    rdma: bool,
     persistent_home: bool,
     output_format: str,
 ):
@@ -1434,6 +1447,7 @@ def workstation(
         checkpoint_from_job=checkpoint_from_job,
         spot=spot,
         persistent_home=persistent_home,
+        rdma=rdma,
     )
 
     node_str = f"{node_count}x " if node_count > 1 else ""

@@ -292,3 +292,81 @@ def test_patch_applier_external_data_patch_add(
     )
     patch_applier(patch, os.environ.copy())
     assert (truss_container_fs / "app" / "data" / "truss_icon").exists()
+
+
+def _external_data_remove_patch(local_data_path: str) -> Patch:
+    return Patch(
+        type=PatchType.EXTERNAL_DATA,
+        body=ExternalDataPatch(
+            action=Action.REMOVE,
+            item={
+                "url": "https://example.com/unused",
+                "local_data_path": local_data_path,
+            },
+        ),
+    )
+
+
+def test_patch_applier_external_data_patch_remove(
+    patch_applier: ModelContainerPatchApplier, truss_container_fs
+):
+    target = truss_container_fs / "app" / "data" / "nested" / "blob"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("data")
+
+    patch_applier(_external_data_remove_patch("nested/blob"), os.environ.copy())
+
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "local_data_path", ["../config.yaml", "nested/../../config.yaml"]
+)
+def test_patch_applier_external_data_patch_remove_rejects_path_traversal(
+    patch_applier: ModelContainerPatchApplier, truss_container_fs, local_data_path
+):
+    # A REMOVE patch must not be able to delete files outside the data dir.
+    (truss_container_fs / "app" / "data").mkdir(exist_ok=True)
+    victim = truss_container_fs / "app" / "config.yaml"
+    assert victim.exists()
+
+    with pytest.raises(ValueError):
+        patch_applier(_external_data_remove_patch(local_data_path), os.environ.copy())
+
+    assert victim.exists()
+
+
+def test_patch_applier_external_data_patch_remove_rejects_absolute_path(
+    patch_applier: ModelContainerPatchApplier, tmp_path
+):
+    # Joining onto the data dir leaves an absolute path unchanged, which is
+    # another way out of it.
+    victim = tmp_path / "outside_data_dir"
+    victim.write_text("keep")
+
+    with pytest.raises(ValueError):
+        patch_applier(_external_data_remove_patch(str(victim)), os.environ.copy())
+
+    assert victim.exists()
+
+
+def test_patch_applier_external_data_patch_remove_under_symlinked_subdir(
+    patch_applier: ModelContainerPatchApplier, truss_container_fs, tmp_path
+):
+    # Data directories can hold symlinked subdirectories; removing an item
+    # below one must keep working.
+    real_dir = tmp_path / "volume"
+    real_dir.mkdir()
+    target = real_dir / "blob"
+    target.write_text("data")
+    data_dir = truss_container_fs / "app" / "data"
+    data_dir.mkdir(exist_ok=True)
+    try:
+        (data_dir / "linked").symlink_to(real_dir, target_is_directory=True)
+    except OSError:
+        # Creating symlinks on Windows requires extra privileges.
+        pytest.skip("symlinks not supported")
+
+    patch_applier(_external_data_remove_patch("linked/blob"), os.environ.copy())
+
+    assert not target.exists()
