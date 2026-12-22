@@ -555,3 +555,31 @@ def test_runtime_oidc_serializes(enabled):
 
 def test_runtime_oidc_defaults_off():
     assert Runtime().model_dump()["oidc"] == {"enabled": False}
+
+
+@pytest.mark.parametrize("names", [[], ["model_token", "dataset_token"]])
+def test_runtime_secrets_serialize(names):
+    job = TrainingJob(
+        image=Image(base_image="python:3.12"),
+        runtime=Runtime(
+            runtime_secrets=names,
+            environment_variables={"TOKEN": SecretReference(name="model_token")},
+        ),
+    )
+
+    payload = job.model_dump()
+    runtime = payload["runtime"]
+    assert runtime["runtime_secrets"] == names
+    assert runtime["environment_variables"] == {"TOKEN": {"name": "model_token"}}
+    assert TrainingJob.model_validate(payload).runtime.runtime_secrets == names
+
+
+def test_runtime_secrets_omitted_by_default():
+    job = TrainingJob(image=Image(base_image="python:3.12"))
+    assert "runtime_secrets" not in job.model_dump()["runtime"]
+
+
+@pytest.mark.parametrize("invalid", ["token", {"token": "value"}, [{"name": "token"}]])
+def test_runtime_secrets_require_names(invalid):
+    with pytest.raises(ValidationError, match="runtime_secrets"):
+        Runtime(runtime_secrets=invalid)
