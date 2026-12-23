@@ -5057,7 +5057,7 @@ wheels = [
 
 [[package]]
 name = "truss"
-version = "0.18.53"
+version = "0.18.54"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
