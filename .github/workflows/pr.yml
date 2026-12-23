@@ -11,6 +11,9 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-22.04
+    env:
+      # Overrides .python-version for uv sync / uv run (see setup step below).
+      UV_PYTHON: "3.9"
     steps:
       - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
