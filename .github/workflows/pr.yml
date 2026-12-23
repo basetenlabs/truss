@@ -11,11 +11,20 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-22.04
+    env:
+      # Overrides .python-version for uv sync / uv run (see setup step below).
+      UV_PYTHON: "3.9"
     steps:
       - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           lfs: true
+      # Lint on the lowest supported Python so mypy (python_version = "3.9")
+      # checks against dependencies resolved for 3.9. Newer releases of
+      # anyio, click, tornado, numpy, etc. use 3.10+ syntax that mypy rejects
+      # when targeting 3.9.
       - uses: ./.github/actions/setup-python/
+        with:
+          python-version: "3.9"
       - run: uv sync
       - name: pre-commit
         run: uv run pre-commit run --all-files
