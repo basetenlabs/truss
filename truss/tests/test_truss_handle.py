@@ -40,12 +40,14 @@ def _published_ports_of_docker_run(truss_dir, **docker_run_kwargs) -> list[str]:
     with (
         patch("truss.truss_handle.truss_handle.Docker.client") as client_factory,
         patch.object(TrussHandle, "build_serving_docker_image"),
-        patch.object(TrussHandle, "kill_container"),
+        patch.object(TrussHandle, "kill_container") as kill_container,
         patch("truss.truss_handle.truss_handle.wait_for_truss"),
         patch("truss.truss_handle.truss_handle.get_docker_urls"),
     ):
         client_factory.return_value = docker_client
         th.docker_run(**docker_run_kwargs)
+    # A container that already runs is removed before the new one starts.
+    kill_container.assert_called_once()
     docker_client.run.assert_called_once()
     # python_on_whales joins the two parts with a colon into docker's `-p` value.
     return [

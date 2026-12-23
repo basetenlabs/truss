@@ -2164,7 +2164,13 @@ def test_configure_writes_owner_only(trussrc, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "extra_args,want_host_ip", [([], "127.0.0.1"), (["--host", "0.0.0.0"], "0.0.0.0")]
+    "extra_args,want_host_ip",
+    [
+        ([], "127.0.0.1"),
+        (["--host", "0.0.0.0"], "0.0.0.0"),
+        (["--use_host_network"], "127.0.0.1"),
+        (["--use_host_network", "--host", "0.0.0.0"], "0.0.0.0"),
+    ],
 )
 def test_image_run_publishes_on_loopback_unless_host_is_given(
     extra_args, want_host_ip, tmp_path

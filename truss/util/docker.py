@@ -16,6 +16,9 @@ ALL_INTERFACES_HOST_IP = "0.0.0.0"
 def validate_host_ip(host_ip: str) -> str:
     """Returns `host_ip` if it is an IPv4 address, raises `ValueError` otherwise."""
     try:
+        # `ipaddress` also reads an int or four bytes as an address.
+        if not isinstance(host_ip, str):
+            raise ValueError
         ipaddress.IPv4Address(host_ip)
     except ValueError:
         raise ValueError(

@@ -1644,8 +1644,8 @@ def _validate_host_ip(ctx: click.Context, param: click.Parameter, value: str) ->
     callback=_validate_host_ip,
     help=(
         "IPv4 address of this machine to publish the model server on. The default "
-        "only accepts connections from this machine. Use 0.0.0.0 to accept "
-        "connections from other machines on all network interfaces."
+        "is the loopback address, which other machines cannot connect to. Use "
+        "0.0.0.0 to publish on all IPv4 network interfaces."
     ),
 )
 @click.option(

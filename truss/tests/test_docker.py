@@ -49,6 +49,13 @@ def test_port_publish_spec_rejects_anything_but_an_ipv4_address(host_ip):
         port_publish_spec(host_ip, 8080, container_port=8080)
 
 
+@pytest.mark.parametrize("host_ip", [2130706433, b"\x7f\x00\x00\x01", None])
+def test_port_publish_spec_rejects_a_host_that_is_not_a_string(host_ip):
+    # `ipaddress` reads an int or four bytes as an address; docker's `-p` does not.
+    with pytest.raises(ValueError, match="IPv4"):
+        port_publish_spec(host_ip, 8080, container_port=8080)
+
+
 def _container_publishing(ports):
     return SimpleNamespace(network_settings=SimpleNamespace(ports=ports))
 
@@ -62,6 +69,12 @@ ALL_INTERFACES = {
     ]
 }
 ALL_IPV4_INTERFACES = {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}
+LOOPBACK_AND_ALL_IPV4_INTERFACES = {
+    "8080/tcp": [
+        {"HostIp": "127.0.0.1", "HostPort": "8080"},
+        {"HostIp": "0.0.0.0", "HostPort": "8081"},
+    ]
+}
 
 
 @pytest.mark.parametrize(
@@ -72,6 +85,10 @@ ALL_IPV4_INTERFACES = {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}
         (ALL_IPV4_INTERFACES, "127.0.0.1", False),
         (ALL_IPV4_INTERFACES, "0.0.0.0", True),
         (LOOPBACK_ONLY, "0.0.0.0", False),
+        # Published on the requested address and on another one as well.
+        (ALL_INTERFACES, "0.0.0.0", False),
+        (LOOPBACK_AND_ALL_IPV4_INTERFACES, "127.0.0.1", False),
+        (LOOPBACK_AND_ALL_IPV4_INTERFACES, "0.0.0.0", False),
         # Exposed by the image, but not published.
         ({"8080/tcp": None}, "127.0.0.1", False),
         ({}, "127.0.0.1", False),

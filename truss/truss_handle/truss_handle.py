@@ -289,8 +289,9 @@ class TrussHandle:
             network: docker network name.
             container_name_prefix: optional docker container name prefix.
             host_ip: IPv4 address of the host to publish the inference server on.
-              Defaults to loopback, so only this machine can reach the
-              container. Pass `0.0.0.0` to publish on all network interfaces.
+              Defaults to the loopback address, which other machines cannot
+              connect to. Pass `0.0.0.0` to publish on all IPv4 network
+              interfaces.
 
         Returns:
             Container, which can be used to get information about the running,
@@ -332,7 +333,7 @@ class TrussHandle:
         from python_on_whales.exceptions import DockerException
 
         self._validate_local_accelerator()
-        # Built before the image, so that a bad `host_ip` fails right away.
+        # Built before the image, so that a malformed `host_ip` fails right away.
         publish_ports = [port_publish_spec(host_ip, local_port, INFERENCE_SERVER_PORT)]
         container: Union[Container, str]
         container_if_patched = (
