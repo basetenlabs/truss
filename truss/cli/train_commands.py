@@ -40,7 +40,7 @@ from truss.cli.train.workstation import (
     workstation_ssh_hostnames,
 )
 from truss.cli.utils import common
-from truss.cli.utils.output import console, error_console, json_command
+from truss.cli.utils.output import console, error_console, json_command, print_json
 from truss.remote.baseten.core import get_training_job_logs_with_pagination
 from truss.remote.baseten.custom_types import TeamType
 from truss.remote.baseten.remote import BasetenRemote
@@ -202,7 +202,19 @@ def _resolve_team_name(
     is_flag=True,
     help="Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container.",
 )
+@click.option(
+    "-o",
+    "--output-format",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    help=(
+        "Output format. 'json' emits the created training job as JSON to stdout "
+        "and all other output (progress, logs) to stderr."
+    ),
+)
 @common.common_options()
+@json_command
 def push_training_job(
     config: Path,
     remote: Optional[str],
@@ -218,6 +230,7 @@ def push_training_job(
     spot: bool,
     rdma: bool,
     runtime_oidc: bool,
+    output_format: str,
 ):
     """Run a training job"""
     from truss_train import deployment, loader
@@ -259,6 +272,19 @@ def push_training_job(
                 rdma=rdma,
                 runtime_oidc=runtime_oidc,
             )
+
+    if output_format == "json":
+        # job_object is the in-memory TrainingJob, not part of the API response.
+        print_json(
+            {"training_job": {k: v for k, v in job_resp.items() if k != "job_object"}}
+        )
+        if tail:
+            watcher = TrainingLogWatcher(
+                remote_provider.api, job_resp["training_project"]["id"], job_resp["id"]
+            )
+            for log in watcher.watch():
+                cli_log_utils.output_log(log)
+        return
 
     # Note: This post create logic needs to happen outside the context
     # of the above context manager, as only one console session can be active
@@ -552,7 +578,19 @@ def get_job_metrics(
     help="Path to output the truss config to. If not provided, will output to truss_configs/<model_version_name>_<model_version_id> or truss_configs/dry_run_<timestamp> if dry run.",
 )
 @click.option("--remote", type=str, required=False, help="Remote to use.")
+@click.option(
+    "-o",
+    "--output-format",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    help=(
+        "Output format. 'json' emits the deployment and truss config path as JSON "
+        "to stdout and all other output (progress, prompts) to stderr."
+    ),
+)
 @common.common_options()
+@json_command
 def deploy_checkpoints(
     project_id: Optional[str],
     project: Optional[str],
@@ -561,6 +599,7 @@ def deploy_checkpoints(
     remote: Optional[str],
     dry_run: bool,
     truss_config_output_dir: Optional[str],
+    output_format: str,
 ):
     """Deploy a LoRA checkpoint via vLLM."""
     if not remote:
@@ -586,9 +625,20 @@ def deploy_checkpoints(
     if dry_run:
         console.print("did not deploy because --dry-run flag provided", style="yellow")
 
-    train_cli.write_truss_config(result, truss_config_output_dir, dry_run)
+    truss_config_path = train_cli.write_truss_config(
+        result, truss_config_output_dir, dry_run, quiet=output_format == "json"
+    )
 
-    if not dry_run:
+    if output_format == "json":
+        print_json(
+            {
+                **train_cli.deploy_checkpoints_json(result),
+                "truss_config_path": str(truss_config_path)
+                if truss_config_path
+                else None,
+            }
+        )
+    elif not dry_run:
         train_cli.print_deploy_checkpoints_success_message(result.deploy_config)
 
 
@@ -672,15 +722,32 @@ def download_checkpoint_artifacts(job_id: Optional[str], remote: Optional[str]) 
 @click.option("--list-examples", is_flag=True, help="List all available examples.")
 @click.option("--target-directory", type=str, required=False)
 @click.option("--examples", type=str, required=False)
+@click.option(
+    "-o",
+    "--output-format",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    help=(
+        "Output format. 'json' emits the initialized directories (or, with "
+        "--list-examples, the examples) as JSON to stdout and all other output "
+        "to stderr."
+    ),
+)
 @common.common_options()
+@json_command
 def init_training_job(
     list_examples: Optional[bool],
     target_directory: Optional[str],
     examples: Optional[str],
+    output_format: str,
 ) -> None:
     try:
         if list_examples:
             all_examples = train_cli._get_all_train_init_example_options()
+            if output_format == "json":
+                print_json({"examples": all_examples})
+                return
             console.print("Available training examples:", style="bold")
             for example in all_examples:
                 console.print(f"- {example}")
@@ -699,6 +766,9 @@ def init_training_job(
             console.print(f"Initializing empty training project at {target_directory}")
             os.makedirs(target_directory)
             copy_tree_path(Path(TRAINING_TEMPLATE_DIR), Path(target_directory))
+            if output_format == "json":
+                print_json({"directories": [target_directory]})
+                return
             console.print(
                 f"✨ Empty training project initialized at {target_directory}",
                 style="bold green",
@@ -707,6 +777,8 @@ def init_training_job(
 
         if target_directory is None:
             target_directory = os.getcwd()
+        directories: list[str] = []
+        failed: list[str] = []
         for example_to_download in selected_options:
             download_info = train_cli._get_train_init_example_info(
                 example_name=example_to_download
@@ -718,21 +790,36 @@ def init_training_job(
                 error_console.print(
                     f"Example {example_to_download} not found in the ml-cookbook repository. Examples have to be one or more comma separated values from: {', '.join(all_examples)}"
                 )
+                failed.append(example_to_download)
                 continue
             success = train_cli.download_git_directory(
                 git_api_url=download_info[0]["url"], local_dir=local_dir
             )
             if success:
-                console.print(
-                    f"✨ Training directory for {example_to_download} initialized at {local_dir}",
-                    style="bold green",
-                )
+                directories.append(local_dir)
+                if output_format != "json":
+                    console.print(
+                        f"✨ Training directory for {example_to_download} initialized at {local_dir}",
+                        style="bold green",
+                    )
             else:
                 error_console.print(
                     f"Failed to initialize training artifacts to {local_dir}"
                 )
+                failed.append(example_to_download)
+
+        if output_format == "json":
+            # Text mode skips failed examples and exits 0; JSON callers would
+            # otherwise read a shorter list as success.
+            if failed:
+                raise click.ClickException(
+                    f"Failed to initialize examples: {', '.join(failed)}"
+                )
+            print_json({"directories": directories})
 
     except Exception as e:
+        if output_format == "json":
+            raise
         error_console.print(f"Failed to initialize training artifacts: {str(e)}")
         sys.exit(1)
 
@@ -1281,9 +1368,7 @@ def _print_workstation_json(
         ],
         "job": job_resp,
     }
-    # Flushed explicitly: with --tail the process keeps streaming logs after
-    # this, and a block-buffered pipe would otherwise withhold the payload.
-    print(json.dumps(output, indent=2), flush=True)
+    print_json(output)
 
 
 @train.command(name="workstation")

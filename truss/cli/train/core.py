@@ -403,10 +403,13 @@ def create_model_version_from_inference_template(
 
 
 def write_truss_config(
-    result: DeploySuccessResult, truss_config_output_dir: Optional[str], dry_run: bool
-) -> None:
+    result: DeploySuccessResult,
+    truss_config_output_dir: Optional[str],
+    dry_run: bool,
+    quiet: bool = False,
+) -> Optional[Path]:
     if not result.truss_config:
-        return
+        return None
     datestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     folder_name = (
         f"{result.model_version.name}_{result.model_version.id}"
@@ -417,13 +420,18 @@ def write_truss_config(
     output_dir = Path(output_dir_str)
     output_path = output_dir / "config.yaml"
     os.makedirs(output_dir, exist_ok=True)
-    console.print(f"Writing truss config to {output_path}", style="yellow")
-    console.print(f"👀 Run `cat {output_path}` to view the truss config", style="green")
-    if dry_run:
+    if not quiet:
+        console.print(f"Writing truss config to {output_path}", style="yellow")
         console.print(
-            f"🚀 Run `cd {output_dir} && truss push` to deploy the truss", style="green"
+            f"👀 Run `cat {output_path}` to view the truss config", style="green"
         )
+        if dry_run:
+            console.print(
+                f"🚀 Run `cd {output_dir} && truss push` to deploy the truss",
+                style="green",
+            )
     result.truss_config.write_to_yaml_file(output_path)
+    return output_path
 
 
 def _get_checkpoint_names(
@@ -433,6 +441,18 @@ def _get_checkpoint_names(
         checkpoint.checkpoint_name
         for checkpoint in checkpoint_deploy_config.checkpoint_details.checkpoints
     ]
+
+
+def deploy_checkpoints_json(result: DeploySuccessResult) -> dict[str, Any]:
+    """The JSON output shared by the checkpoint deploy commands."""
+    return {
+        "model_version": result.model_version.model_dump(
+            include={"id", "name", "model_id"}
+        )
+        if result.model_version
+        else None,
+        "checkpoint_names": _get_checkpoint_names(result.deploy_config),
+    }
 
 
 def print_deploy_checkpoints_success_message(

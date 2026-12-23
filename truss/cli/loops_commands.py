@@ -38,7 +38,7 @@ from truss.cli.train.exec import (
     validate_workspace_root,
 )
 from truss.cli.utils import common
-from truss.cli.utils.output import console, json_command
+from truss.cli.utils.output import console, json_command, print_json
 from truss.remote.baseten.remote import BasetenRemote
 from truss.remote.remote_factory import RemoteFactory
 from truss_train import public_api as train_public_api
@@ -1005,7 +1005,20 @@ def _resolve_loops_checkpoint_names(
     help="Render the generated truss config to stdout without deploying.",
 )
 @click.option("--remote", type=str, required=False, help="Remote to use.")
+@click.option(
+    "-o",
+    "--output-format",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    help=(
+        "Output format. 'json' emits the deployment (or, with --dry-run, the "
+        "generated truss config) as JSON to stdout and all other output "
+        "(progress, prompts) to stderr."
+    ),
+)
 @common.common_options()
+@json_command
 def deploy_loops_checkpoints(
     run_id: Optional[str],
     checkpoints: Optional[str],
@@ -1013,6 +1026,7 @@ def deploy_loops_checkpoints(
     config: Optional[str],
     dry_run: bool,
     remote: Optional[str],
+    output_format: str,
 ) -> None:
     """Deploy checkpoints from a Loops run via vLLM.
 
@@ -1091,7 +1105,12 @@ def deploy_loops_checkpoints(
         ),
     )
 
-    if dry_run:
+    if output_format == "json":
+        payload = train_cli.deploy_checkpoints_json(result)
+        if dry_run and result.truss_config:
+            payload["truss_config"] = result.truss_config.to_dict()
+        print_json(payload)
+    elif dry_run:
         console.print("did not deploy because --dry-run flag provided", style="yellow")
         if result.truss_config:
             # Render to stdout so the user can pipe / inspect without
@@ -1304,9 +1323,7 @@ def _print_exec_json(
         },
         "job": job_resp,
     }
-    # Flushed explicitly: with --tail the process keeps streaming logs after this,
-    # and a block-buffered pipe would otherwise withhold the payload.
-    print(json.dumps(output, indent=2), flush=True)
+    print_json(output)
 
 
 @loops.command(name="exec", context_settings={"ignore_unknown_options": True})

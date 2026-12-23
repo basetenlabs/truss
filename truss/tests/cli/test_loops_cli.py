@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from truss.cli.cli import truss_cli
+from truss.cli.train.types import DeploySuccessModelVersion
 
 _LOCALIZED_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
@@ -270,10 +272,14 @@ def test_deactivate_rejects_both_run_id_and_deployment_id(mock_remote):
     mock_remote.api.deactivate_loops_deployment.assert_not_called()
 
 
-def _invoke(args, mock_remote):
+def _invoke(args, mock_remote, separate_stderr=False):
     env = os.environ.copy()
     env["COLUMNS"] = "200"
-    runner = CliRunner(env=env)
+    runner_kwargs = {}
+    # Older click mixes stderr into result.stdout unless told not to.
+    if separate_stderr and "mix_stderr" in inspect.signature(CliRunner).parameters:
+        runner_kwargs["mix_stderr"] = False
+    runner = CliRunner(env=env, **runner_kwargs)
     with patch(
         "truss.remote.remote_factory.RemoteFactory.create", return_value=mock_remote
     ):
@@ -902,6 +908,82 @@ def test_checkpoints_deploy_with_run_id_invokes_shared_path(mock_remote):
     assert deploy_args.job_id is None
     assert deploy_args.is_loops_command is True
     assert deploy_args.dry_run is True
+
+
+def test_checkpoints_deploy_json_output(mock_remote):
+    with (
+        patch(
+            "truss.cli.loops_commands.train_cli.create_model_version_from_inference_template"
+        ) as mock_create,
+        patch(
+            "truss.cli.loops_commands.train_cli.print_deploy_checkpoints_success_message"
+        ) as mock_success,
+    ):
+        mock_create.return_value = Mock(
+            deploy_config=Mock(
+                checkpoint_details=Mock(checkpoints=[Mock(checkpoint_name="step-100")])
+            ),
+            truss_config=Mock(),
+            model_version=DeploySuccessModelVersion(
+                id="dep1", name="my-deployment", model_id="model1", extra="trimmed"
+            ),
+        )
+        result = _invoke(
+            [
+                "loops",
+                "checkpoints",
+                "deploy",
+                "--remote",
+                "test_remote",
+                "--run-id",
+                "trnr_xyz",
+                "--output-format",
+                "json",
+            ],
+            mock_remote,
+            separate_stderr=True,
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "model_version": {"id": "dep1", "name": "my-deployment", "model_id": "model1"},
+        "checkpoint_names": ["step-100"],
+    }
+    # The JSON carries what the success message would say.
+    mock_success.assert_not_called()
+
+
+def test_checkpoints_deploy_json_dry_run_includes_truss_config(mock_remote):
+    with patch(
+        "truss.cli.loops_commands.train_cli.create_model_version_from_inference_template"
+    ) as mock_create:
+        mock_create.return_value = Mock(
+            deploy_config=Mock(checkpoint_details=Mock(checkpoints=[])),
+            truss_config=Mock(to_dict=Mock(return_value={"model_name": "m"})),
+            model_version=None,
+        )
+        result = _invoke(
+            [
+                "loops",
+                "checkpoints",
+                "deploy",
+                "--remote",
+                "test_remote",
+                "--run-id",
+                "trnr_xyz",
+                "--dry-run",
+                "--output-format",
+                "json",
+            ],
+            mock_remote,
+            separate_stderr=True,
+        )
+    assert result.exit_code == 0, result.output
+    # The config replaces the YAML text mode prints, so stdout is the JSON alone.
+    assert json.loads(result.stdout) == {
+        "model_version": None,
+        "checkpoint_names": [],
+        "truss_config": {"model_name": "m"},
+    }
 
 
 def test_checkpoints_deploy_with_checkpoint_ids_parses_and_forwards(mock_remote):

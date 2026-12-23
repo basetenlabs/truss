@@ -11,6 +11,8 @@ This test suite covers all 8 scenarios for team resolution in truss train push:
 8. --team NOT PROVIDED: User has exactly one team, existing project exists in different team
 """
 
+import inspect
+import json
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -447,3 +449,71 @@ class TestTeamParameter:
             training_project,
             expected_teams=teams_with_type,
         )
+
+    def _invoke_push_json(self, *extra_args):
+        teams = {"Team Alpha": {"id": "team1", "name": "Team Alpha", "default": True}}
+        with (
+            patch("truss_train.loader.import_training_project") as mock_import_project,
+            patch("truss.cli.train_commands.console.status") as mock_status,
+            patch(
+                "truss.cli.train_commands.RemoteFactory.create",
+                return_value=self._setup_mock_remote(teams),
+            ),
+            patch(
+                "truss_train.deployment.create_training_job",
+                return_value={
+                    **self._create_mock_job_response(),
+                    "current_status": "TRAINING_JOB_QUEUED",
+                    "job_object": Mock(),
+                },
+            ),
+            patch("truss.cli.train_commands.TrainingLogWatcher") as mock_watcher,
+        ):
+            self._setup_mock_status(mock_status)
+            self._setup_mock_loader(
+                mock_import_project, self._create_mock_training_project()
+            )
+            mock_watcher.return_value.watch.return_value = []
+            runner_kwargs = {}
+            # Older click mixes stderr into result.stdout unless told not to.
+            if "mix_stderr" in inspect.signature(CliRunner).parameters:
+                runner_kwargs["mix_stderr"] = False
+            result = CliRunner(**runner_kwargs).invoke(
+                truss_cli,
+                [
+                    "train",
+                    "push",
+                    str(self._create_test_config()),
+                    "--remote",
+                    "test_remote",
+                    "--team",
+                    "Team Alpha",
+                    "--output-format",
+                    "json",
+                    *extra_args,
+                ],
+            )
+        return result, mock_watcher
+
+    def test_push_json_output(self):
+        result, mock_watcher = self._invoke_push_json()
+
+        assert result.exit_code == 0, result.output
+        # job_object is truss's in-memory job, not part of the API response.
+        assert json.loads(result.stdout) == {
+            "training_job": {
+                "id": "job123",
+                "current_status": "TRAINING_JOB_QUEUED",
+                "training_project": {"id": "12345", "name": "test-project"},
+            }
+        }
+        # The JSON replaces the status message and its truss command hints.
+        assert "truss train view" not in result.stderr
+        mock_watcher.assert_not_called()
+
+    def test_push_json_output_with_tail(self):
+        result, mock_watcher = self._invoke_push_json("--tail")
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["training_job"]["id"] == "job123"
+        mock_watcher.return_value.watch.assert_called_once()

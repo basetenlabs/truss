@@ -1,9 +1,13 @@
+import inspect
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 import rich_click as click
+from click.testing import CliRunner
 
 import truss_train.definitions as definitions
+from truss.cli.cli import truss_cli
 from truss.cli.train.deploy_checkpoints.deploy_checkpoints import (
     _ensure_loops_checkpoint_details,
     _get_checkpoint_ids_to_deploy,
@@ -17,6 +21,7 @@ from truss.cli.train.deploy_checkpoints.deploy_full_checkpoints import (
 from truss.cli.train.deploy_checkpoints.deploy_whisper_checkpoints import (
     hydrate_whisper_checkpoint,
 )
+from truss.cli.train.types import DeploySuccessModelVersion
 from truss_train.definitions import ModelWeightsFormat
 
 
@@ -491,3 +496,59 @@ def test_hydrate_deploy_config_loops_rejects_training_job_checkpoints(
             run_id="trnr_xyz",
             is_loops_command=True,
         )
+
+
+def test_deploy_checkpoints_json_output(tmp_path):
+    truss_config = MagicMock()
+    deploy_result = MagicMock(
+        deploy_config=MagicMock(
+            checkpoint_details=MagicMock(
+                checkpoints=[MagicMock(checkpoint_name="step-100")]
+            )
+        ),
+        truss_config=truss_config,
+        model_version=DeploySuccessModelVersion(
+            id="dep1", name="my-deployment", model_id="model1", extra="trimmed"
+        ),
+    )
+    with (
+        patch("truss.cli.train_commands.RemoteFactory.create"),
+        patch(
+            "truss.cli.train_commands.train_cli.create_model_version_from_inference_template",
+            return_value=deploy_result,
+        ),
+        patch(
+            "truss.cli.train_commands.train_cli.print_deploy_checkpoints_success_message"
+        ) as mock_success,
+    ):
+        runner_kwargs = {}
+        # Older click mixes stderr into result.stdout unless told not to.
+        if "mix_stderr" in inspect.signature(CliRunner).parameters:
+            runner_kwargs["mix_stderr"] = False
+        result = CliRunner(**runner_kwargs).invoke(
+            truss_cli,
+            [
+                "train",
+                "deploy_checkpoints",
+                "--remote",
+                "test_remote",
+                "--job-id",
+                "job1",
+                "--truss-config-output-dir",
+                str(tmp_path),
+                "--output-format",
+                "json",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    config_path = tmp_path / "config.yaml"
+    assert json.loads(result.stdout) == {
+        "model_version": {"id": "dep1", "name": "my-deployment", "model_id": "model1"},
+        "checkpoint_names": ["step-100"],
+        "truss_config_path": str(config_path),
+    }
+    # The file is still written, but the path hints it would print are in the JSON.
+    truss_config.write_to_yaml_file.assert_called_once_with(config_path)
+    assert "Writing truss config" not in result.stderr
+    mock_success.assert_not_called()

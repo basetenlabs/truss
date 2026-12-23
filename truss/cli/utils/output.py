@@ -2,7 +2,7 @@ import contextlib
 import functools
 import json
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional, TextIO
 
 import requests
 import rich
@@ -27,29 +27,48 @@ stderr_console = Console(stderr=True)
 error_console = Console(stderr=True, style="bold red")
 
 
+# The stdout a json_command reserves for its JSON, while sys.stdout points at stderr.
+_json_stdout: Optional[TextIO] = None
+
+
 def json_command(fn):
     """Decorator for CLI commands that support --output json.
 
-    When output_format="json", redirects console to stderr and catches
-    exceptions to emit structured JSON errors to stdout.
-    In text mode, behaves as a passthrough.
+    When output_format="json", redirects console and stdout to stderr, so
+    prompts and stray prints cannot corrupt the JSON, and catches exceptions
+    to emit structured JSON errors to stdout. Commands emit their result with
+    print_json. In text mode, behaves as a passthrough.
     """
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        global _json_stdout
         output_format = kwargs.get("output_format", "text")
         if output_format != "json":
             return fn(*args, **kwargs)
 
-        with console_to_stderr():
-            try:
-                return fn(*args, **kwargs)
-            except Exception as exc:
-                print(json.dumps(_format_json_error(exc)), file=sys.stdout)
-                print(f"Error: {exc}", file=sys.stderr)
-                sys.exit(1)
+        _json_stdout = sys.stdout
+        try:
+            with console_to_stderr(), contextlib.redirect_stdout(sys.stderr):
+                try:
+                    return fn(*args, **kwargs)
+                except Exception as exc:
+                    print(json.dumps(_format_json_error(exc)), file=_json_stdout)
+                    print(f"Error: {exc}", file=sys.stderr)
+                    sys.exit(1)
+        finally:
+            _json_stdout = None
 
     return wrapper
+
+
+def print_json(payload: Any, indent: Optional[int] = 2) -> None:
+    """Write a json_command's result to stdout."""
+    # Flushed explicitly: with --tail the process keeps streaming logs after
+    # this, and a block-buffered pipe would otherwise withhold the payload.
+    print(
+        json.dumps(payload, indent=indent), file=_json_stdout or sys.stdout, flush=True
+    )
 
 
 @contextlib.contextmanager
