@@ -2161,3 +2161,37 @@ def test_configure_writes_owner_only(trussrc, monkeypatch):
     if sys.platform != "win32":
         assert stat.S_IMODE(trussrc.stat().st_mode) == 0o600
     assert trussrc.read_text() == edited
+
+
+@pytest.mark.parametrize(
+    "extra_args,want_host_ip",
+    [
+        ([], "127.0.0.1"),
+        (["--host", "0.0.0.0"], "0.0.0.0"),
+        (["--use_host_network"], "127.0.0.1"),
+        (["--use_host_network", "--host", "0.0.0.0"], "0.0.0.0"),
+    ],
+)
+def test_image_run_publishes_on_loopback_unless_host_is_given(
+    extra_args, want_host_ip, tmp_path
+):
+    truss_handle = MagicMock()
+    truss_handle.get_urls_from_truss.return_value = []
+    with patch("truss.cli.cli._get_truss_from_directory", return_value=truss_handle):
+        result = CliRunner().invoke(
+            truss_cli, ["image", "run", str(tmp_path), *extra_args]
+        )
+    assert result.exit_code == 0, result.output
+    truss_handle.docker_run.assert_called_once()
+    assert truss_handle.docker_run.call_args.kwargs["host_ip"] == want_host_ip
+
+
+def test_image_run_rejects_host_that_is_not_an_ipv4_address(tmp_path):
+    truss_handle = MagicMock()
+    with patch("truss.cli.cli._get_truss_from_directory", return_value=truss_handle):
+        result = CliRunner().invoke(
+            truss_cli, ["image", "run", str(tmp_path), "--host", "localhost"]
+        )
+    assert result.exit_code == 2, result.output
+    assert "IPv4" in result.output
+    truss_handle.docker_run.assert_not_called()

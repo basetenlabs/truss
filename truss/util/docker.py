@@ -1,12 +1,57 @@
 import enum
+import ipaddress
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from python_on_whales.components.container.cli_wrapper import Container
 
 from truss.base.constants import TRUSS, TRUSS_DIR
 from truss.local.local_config_handler import LocalConfigHandler
+
+LOOPBACK_HOST_IP = "127.0.0.1"
+ALL_INTERFACES_HOST_IP = "0.0.0.0"
+
+
+def validate_host_ip(host_ip: str) -> str:
+    """Returns `host_ip` if it is an IPv4 address, raises `ValueError` otherwise."""
+    try:
+        # `ipaddress` also reads an int or four bytes as an address.
+        if not isinstance(host_ip, str):
+            raise ValueError
+        ipaddress.IPv4Address(host_ip)
+    except ValueError:
+        raise ValueError(
+            f"Host must be an IPv4 address such as {LOOPBACK_HOST_IP} or "
+            f"{ALL_INTERFACES_HOST_IP}, got {host_ip!r}."
+        ) from None
+    return host_ip
+
+
+def port_publish_spec(
+    host_ip: str, host_port: Optional[int], container_port: int
+) -> Tuple[str, int]:
+    """Docker port mapping that publishes `container_port` on `host_ip` only.
+
+    A mapping without a host address is published on every network interface
+    of the host, which makes the container reachable from other machines. If
+    `host_port` is `None`, docker picks a free port.
+    """
+    validate_host_ip(host_ip)
+    return (f"{host_ip}:{'' if host_port is None else host_port}", container_port)
+
+
+def is_published_only_on(
+    container: "Container", container_port: int, host_ip: str
+) -> bool:
+    """Whether `container_port` is published on `host_ip` and on no other address."""
+    network_settings = container.network_settings
+    if network_settings is None or network_settings.ports is None:
+        return False
+    bindings = network_settings.ports.get(f"{container_port}/tcp")
+    if not bindings:
+        return False
+    return all(binding["HostIp"] == host_ip for binding in bindings)
 
 
 class Docker:

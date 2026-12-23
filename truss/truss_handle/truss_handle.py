@@ -56,6 +56,7 @@ from truss.truss_handle.patch.hash import directory_content_hash
 from truss.truss_handle.patch.signature import calc_truss_signature
 from truss.truss_handle.readme_generator import generate_readme
 from truss.util.docker import (
+    LOOPBACK_HOST_IP,
     Docker,
     DockerStates,
     get_container_logs,
@@ -63,7 +64,9 @@ from truss.util.docker import (
     get_containers,
     get_images,
     get_urls_from_container,
+    is_published_only_on,
     kill_containers,
+    port_publish_spec,
 )
 from truss.util.notebook import is_notebook_or_ipython
 from truss.util.path import (
@@ -267,6 +270,7 @@ class TrussHandle:
         container_name_prefix: Optional[str] = None,
         model_server_stop_retry_override=None,
         disable_json_logging: bool = False,
+        host_ip: str = LOOPBACK_HOST_IP,
     ):
         """
         Builds a docker image and runs it as a container. For control trusses,
@@ -284,6 +288,10 @@ class TrussHandle:
               probe before returning.
             network: docker network name.
             container_name_prefix: optional docker container name prefix.
+            host_ip: IPv4 address of the host to publish the inference server on.
+              Defaults to the loopback address, which other machines cannot
+              connect to. Pass `0.0.0.0` to publish on all IPv4 network
+              interfaces.
 
         Returns:
             Container, which can be used to get information about the running,
@@ -300,6 +308,7 @@ class TrussHandle:
             container_name_prefix=container_name_prefix,
             model_server_stop_retry_override=model_server_stop_retry_override,
             disable_json_logging=disable_json_logging,
+            host_ip=host_ip,
         )
 
     @proxy_to_shadow_if_scattered
@@ -316,6 +325,7 @@ class TrussHandle:
         model_server_stop_retry_override=None,
         disable_json_logging: bool = False,
         secrets_dir: Optional[Path] = None,
+        host_ip: str = LOOPBACK_HOST_IP,
     ):
         """Same as `docker_run`, plus an optional `secrets_dir` to mount at /secrets."""
         # `secrets_dir` is for internal tests only. It is ignored if an existing
@@ -323,20 +333,20 @@ class TrussHandle:
         from python_on_whales.exceptions import DockerException
 
         self._validate_local_accelerator()
+        # Built before the image, so that a malformed `host_ip` fails right away.
+        publish_ports = [port_publish_spec(host_ip, local_port, INFERENCE_SERVER_PORT)]
         container: Union[Container, str]
-        container_if_patched = self._try_patch()
+        container_if_patched = (
+            None
+            if self._running_container_is_published_elsewhere(host_ip)
+            else self._try_patch()
+        )
         if container_if_patched is not None:
             container = container_if_patched
         else:
             image = self.build_serving_docker_image(
                 build_dir=build_dir, tag=tag, network=network
             )
-            publish_ports = (
-                [[local_port, INFERENCE_SERVER_PORT]]
-                if local_port is not None
-                else [[0, INFERENCE_SERVER_PORT]]
-            )
-
             # We are going to try running a new container, make sure previous one is gone
             self.kill_container()
             labels = self._get_serving_labels()
@@ -1002,6 +1012,25 @@ class TrussHandle:
         self._spec = TrussSpec(
             self._truss_dir, config_path=self._config_path
         )  # Reload.
+
+    def _running_container_is_published_elsewhere(self, host_ip: str) -> bool:
+        """Whether a patchable container runs, published on other addresses than `host_ip`.
+
+        Patching such a container in place would keep it reachable on addresses
+        that were not asked for, e.g. on all network interfaces.
+        """
+        if not self.is_control_truss:
+            return False
+        container = self.get_running_serving_container_ignore_hash()
+        if container is None:
+            return False
+        if is_published_only_on(container, INFERENCE_SERVER_PORT, host_ip):
+            return False
+        logger.info(
+            "The running container is not published on "
+            f"`{host_ip}` only, starting a new one."
+        )
+        return True
 
     def _try_patch(self) -> Optional["Container"]:
         if not self.is_control_truss:
