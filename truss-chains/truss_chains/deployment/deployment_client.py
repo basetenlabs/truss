@@ -36,6 +36,7 @@ from truss.remote.baseten import remote as b10_remote
 from truss.remote.baseten import service as b10_service
 from truss.remote.baseten.utils.status import get_displayable_status
 from truss.truss_handle import truss_handle
+from truss.util import docker as docker_util
 from truss.util import log_utils, user_config
 from truss.util import path as truss_path
 from truss_chains import framework, private_types, public_types
@@ -474,6 +475,10 @@ def _push_service_docker(
         network="host",
         container_name_prefix=chainlet_display_name,
         disable_json_logging=True,
+        # Other chainlet containers call this one through `host.docker.internal`,
+        # which on Linux is the docker bridge gateway and cannot reach a port
+        # published on the host's loopback only.
+        host_ip=docker_util.ALL_INTERFACES_HOST_IP,
     )
     return truss_handle.get_docker_urls(container).base_url
 
@@ -530,7 +535,7 @@ def _create_docker_chain(
         service = DockerChainletService(base_url)
 
         docker_internal_url = service.predict_url.replace(
-            "0.0.0.0", "host.docker.internal"
+            docker_util.ALL_INTERFACES_HOST_IP, "host.docker.internal"
         )
         chainlet_to_predict_url[chainlet_artifact.display_name] = {
             "predict_url": docker_internal_url

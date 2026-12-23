@@ -7,6 +7,7 @@ import pytest
 import requests
 import yaml
 from python_on_whales.exceptions import DockerException
+from python_on_whales.utils import format_port_arg
 
 from truss.base.constants import SUPPORTED_PYTHON_VERSIONS
 from truss.base.custom_types import Example
@@ -31,6 +32,90 @@ from truss.truss_handle.truss_handle import (
     wait_for_truss,
 )
 from truss.util.docker import Docker, DockerStates
+
+
+def _published_ports_of_docker_run(truss_dir, **docker_run_kwargs) -> list[str]:
+    """Runs `docker_run` against a fake docker client, returns its `-p` values."""
+    th = TrussHandle(truss_dir)
+    docker_client = MagicMock()
+    with (
+        patch("truss.truss_handle.truss_handle.Docker.client") as client_factory,
+        patch.object(TrussHandle, "build_serving_docker_image"),
+        patch.object(TrussHandle, "kill_container"),
+        patch("truss.truss_handle.truss_handle.wait_for_truss"),
+        patch("truss.truss_handle.truss_handle.get_docker_urls"),
+    ):
+        client_factory.return_value = docker_client
+        th.docker_run(**docker_run_kwargs)
+    docker_client.run.assert_called_once()
+    return [format_port_arg(p) for p in docker_client.run.call_args.kwargs["publish"]]
+
+
+def test_docker_run_publishes_on_loopback_by_default(custom_model_truss_dir):
+    assert _published_ports_of_docker_run(custom_model_truss_dir) == [
+        "127.0.0.1:8080:8080"
+    ]
+
+
+def test_docker_run_publishes_free_port_on_loopback_by_default(custom_model_truss_dir):
+    assert _published_ports_of_docker_run(custom_model_truss_dir, local_port=None) == [
+        "127.0.0.1::8080"
+    ]
+
+
+def test_docker_run_publishes_on_requested_host_ip(custom_model_truss_dir):
+    assert _published_ports_of_docker_run(
+        custom_model_truss_dir, local_port=9000, host_ip="0.0.0.0"
+    ) == ["0.0.0.0:9000:8080"]
+
+
+def _running_container_published_on(*host_ips: str) -> MagicMock:
+    container = MagicMock()
+    container.network_settings.ports = {
+        "8080/tcp": [{"HostIp": ip, "HostPort": "8080"} for ip in host_ips]
+    }
+    return container
+
+
+def test_docker_run_replaces_live_reload_container_published_on_another_address(
+    custom_model_control,
+):
+    # E.g. started by a truss version that published on all interfaces.
+    running = _running_container_published_on("0.0.0.0", "::")
+    with (
+        patch.object(
+            TrussHandle,
+            "get_running_serving_container_ignore_hash",
+            return_value=running,
+        ),
+        patch.object(TrussHandle, "_try_patch", return_value=running) as try_patch,
+    ):
+        published = _published_ports_of_docker_run(custom_model_control)
+
+    try_patch.assert_not_called()
+    assert published == ["127.0.0.1:8080:8080"]
+
+
+def test_docker_run_patches_live_reload_container_published_on_same_address(
+    custom_model_control,
+):
+    running = _running_container_published_on("127.0.0.1")
+    th = TrussHandle(custom_model_control)
+    with (
+        patch("truss.truss_handle.truss_handle.Docker.client") as client_factory,
+        patch.object(
+            TrussHandle,
+            "get_running_serving_container_ignore_hash",
+            return_value=running,
+        ),
+        patch.object(TrussHandle, "_try_patch", return_value=running) as try_patch,
+        patch("truss.truss_handle.truss_handle.wait_for_truss"),
+    ):
+        container = th.docker_run()
+
+    try_patch.assert_called_once()
+    assert container is running
+    client_factory.return_value.run.assert_not_called()
 
 
 @pytest.mark.parametrize("operation", ["docker_run", "run_python_script"])

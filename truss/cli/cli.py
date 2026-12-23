@@ -1625,11 +1625,29 @@ def build(target_directory: str, build_dir: Path, tag, use_host_network) -> None
     tr.build_serving_docker_image(build_dir=build_dir, tag=tag)
 
 
+def _validate_host_ip(ctx: click.Context, param: click.Parameter, value: str) -> str:
+    try:
+        return docker.validate_host_ip(value)
+    except ValueError as e:
+        raise click.BadParameter(str(e)) from e
+
+
 @image.command()  # type: ignore
 @click.argument("target_directory", required=False)
 @click.argument("build_dir", required=False)
 @click.option("--tag", help="Docker build image tag")
 @click.option("--port", type=int, default=8080, help="Local port used to run image")
+@click.option(
+    "--host",
+    default=docker.LOOPBACK_HOST_IP,
+    show_default=True,
+    callback=_validate_host_ip,
+    help=(
+        "IPv4 address of this machine to publish the model server on. The default "
+        "only accepts connections from this machine. Use 0.0.0.0 to accept "
+        "connections from other machines on all network interfaces."
+    ),
+)
 @click.option(
     "--attach", is_flag=True, default=False, help="Flag for attaching the process"
 )
@@ -1641,7 +1659,7 @@ def build(target_directory: str, build_dir: Path, tag, use_host_network) -> None
 )
 @common.common_options()
 def run(
-    target_directory: str, build_dir: Path, tag, port, attach, use_host_network
+    target_directory: str, build_dir: Path, tag, port, host, attach, use_host_network
 ) -> None:
     """
     Runs the docker image for a Truss.
@@ -1665,9 +1683,12 @@ def run(
             local_port=port,
             detach=not attach,
             network="host",
+            host_ip=host,
         )
         return
-    tr.docker_run(build_dir=build_dir, tag=tag, local_port=port, detach=not attach)
+    tr.docker_run(
+        build_dir=build_dir, tag=tag, local_port=port, detach=not attach, host_ip=host
+    )
 
 
 # Container commands. ##################################################################
