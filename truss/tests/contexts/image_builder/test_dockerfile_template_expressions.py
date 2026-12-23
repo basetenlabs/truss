@@ -38,8 +38,10 @@ DOCKERFILE_TEMPLATE_EXPRESSION_ALLOWLIST: dict[str, list[str]] = {
     "Build host setting, not model config": [
         "apt_cache_mount",
         "apt_mirror_url",
+        "pip_cache_env",
         "pip_cache_mount",
         "py_no_cache_dir",
+        "uv_cache_env",
         "uv_cache_mount",
     ],
     "Number, version, or hash computed by truss": [

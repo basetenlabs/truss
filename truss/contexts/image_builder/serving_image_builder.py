@@ -113,6 +113,8 @@ HF_CACHE_DIR = Path("/root/.cache/huggingface/hub/")
 _DEFAULT_APT_MIRROR_URL = "mirror://mirrors.ubuntu.com/US.txt"
 
 _CACHE_MOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_PIP_CACHE_DIR = "/root/.cache/pip"
+_UV_CACHE_DIR = "/root/.cache/uv"
 
 
 def _resolve_apt_mirror_url() -> str:
@@ -143,19 +145,23 @@ def _build_cache_mount_template_vars(cache_mount_id: Optional[str]) -> Dict[str,
     """Compute Jinja variables for BuildKit cache mounts.
 
     When `cache_mount_id` is set, returns `--mount=type=cache` fragments to
-    splice before apt/pip/uv installs and an empty `py_no_cache_dir`. When
-    unset, returns empty fragments and ` --no-cache-dir` so the rendered
-    Dockerfile is byte-identical to the pre-caching behavior. The cache id
-    is baked in here because BuildKit does not expand env/build args inside
-    `--mount` `id=` fields. Each non-empty fragment includes a trailing
-    space so callers can splice them immediately before the next token, eg
-    `RUN {{ apt_cache_mount }}apt-get ...`.
+    splice before apt/pip/uv installs, per-command `PIP_CACHE_DIR`/`UV_CACHE_DIR`
+    prefixes so cache locations stay scoped to build `RUN` steps (rather than
+    persisting via `ENV` into non-root runtime containers), and an empty
+    `py_no_cache_dir`. When unset, returns empty fragments and ` --no-cache-dir`
+    so the rendered Dockerfile is byte-identical to the pre-caching behavior.
+    The cache id is baked in here because BuildKit does not expand env/build
+    args inside `--mount` `id=` fields. Each non-empty mount/env fragment
+    includes a trailing space so callers can splice them immediately before the
+    next token, eg `RUN {{ apt_cache_mount }}apt-get ...`.
     """
     if not cache_mount_id:
         return {
             "apt_cache_mount": "",
             "pip_cache_mount": "",
             "uv_cache_mount": "",
+            "pip_cache_env": "",
+            "uv_cache_env": "",
             "py_no_cache_dir": " --no-cache-dir",
         }
     apt_mount = (
@@ -166,15 +172,17 @@ def _build_cache_mount_template_vars(cache_mount_id: Optional[str]) -> Dict[str,
     )
     pip_mount = (
         f"--mount=type=cache,id=truss-pip-{cache_mount_id},"
-        f"target=/root/.cache/pip,sharing=locked "
+        f"target={_PIP_CACHE_DIR},sharing=locked "
     )
     uv_mount = (
-        f"--mount=type=cache,id=truss-uv-{cache_mount_id},target=/root/.cache/uv "
+        f"--mount=type=cache,id=truss-uv-{cache_mount_id},target={_UV_CACHE_DIR} "
     )
     return {
         "apt_cache_mount": apt_mount,
         "pip_cache_mount": pip_mount,
         "uv_cache_mount": uv_mount,
+        "pip_cache_env": f"PIP_CACHE_DIR={_PIP_CACHE_DIR} ",
+        "uv_cache_env": f"UV_CACHE_DIR={_UV_CACHE_DIR} ",
         "py_no_cache_dir": "",
     }
 

@@ -50,12 +50,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 {%- if cache_mount_id %}
 {#- Defeat the default Debian/Ubuntu docker-clean apt config which auto-deletes
-    /var/cache/apt after every install, and pin uv/pip cache dirs so the cache
-    mount targets line up regardless of $HOME. #}
+    /var/cache/apt after every install. #}
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
     && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
-ENV UV_CACHE_DIR=/root/.cache/uv
-ENV PIP_CACHE_DIR=/root/.cache/pip
 {%- endif %}
 
 
@@ -73,26 +70,24 @@ NB(nikhil): We use a semi-complex uv installation command across the board:
     + ' HTTP_PROXY="$HTTP_PROXY" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY"'
     + ' SSL_CERT_FILE="$SSL_CERT_FILE" REQUESTS_CA_BUNDLE="$REQUESTS_CA_BUNDLE" PIP_CERT="$PIP_CERT"'
 %}
+{#
+  BuildKit cache mount fragments (`apt_cache_mount` / `pip_cache_mount` /
+  `uv_cache_mount`), per-command cache env prefixes (`pip_cache_env` /
+  `uv_cache_env`), and `py_no_cache_dir` are computed in the Python builder
+  from `TRUSS_CACHE_MOUNT_ID`; when unset, the rendered Dockerfile is
+  byte-identical to the previous behavior.
+
+  Cache dir env vars are scoped to build-time `RUN` commands rather than set
+  via `ENV` so they never persist into runtime containers (where a non-root
+  user cannot write to `/root/.cache/...`).
+#}
 {%- set sys_pip_install_command =
+    (uv_cache_env or "") +
     "UV_HTTP_TIMEOUT=${UV_HTTP_TIMEOUT:-300} " +
     "uv pip install --system --break-system-packages " +
     "--index-strategy unsafe-best-match " +
     "--python " + python_exec_path
 %}
-
-{#
-  BuildKit cache mount fragments (`apt_cache_mount` / `pip_cache_mount` /
-  `uv_cache_mount`) and `py_no_cache_dir` are computed in the Python builder
-  from `TRUSS_CACHE_MOUNT_ID`; when unset, the rendered Dockerfile is
-  byte-identical to the previous behavior.
-
-  In the cache-on case, `clean_uv_env` is extended below to pass UV_CACHE_DIR /
-  PIP_CACHE_DIR through its `env -i` boundary so uv invocations wrapped in
-  clean_uv_env still see the pinned cache dirs.
-#}
-{%- if cache_mount_id %}
-{%- set clean_uv_env = clean_uv_env + ' UV_CACHE_DIR="$UV_CACHE_DIR" PIP_CACHE_DIR="$PIP_CACHE_DIR"' %}
-{%- endif %}
 
 {% block fail_fast %}
 RUN grep -w 'ID=debian\|ID_LIKE=debian' /etc/os-release || { echo "ERROR: Supplied base image is not a debian image"; exit 1; }
@@ -179,7 +174,7 @@ COPY --chown={{ default_owner }} ./{{ uv_lock_filename }} {{ uv_lock_filename }}
   NB(nikhil) By default, `uv sync --frozen` manages its own venv, but we need to install into the provided python
   env. To get around this, we leverage `uv export` to dump the requirements in a format that `uv pip install` can use
 #}
-RUN {{ uv_cache_mount }}uv export --frozen --format requirements-txt > /tmp/uv_requirements.txt && \
+RUN {{ uv_cache_mount }}{{ uv_cache_env }}uv export --frozen --format requirements-txt > /tmp/uv_requirements.txt && \
     {{ sys_pip_install_command }} -r /tmp/uv_requirements.txt{{ py_no_cache_dir }} && \
     rm -f /tmp/uv_requirements.txt
 

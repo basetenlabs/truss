@@ -371,9 +371,13 @@ def test_cache_mount_id_enabled(mock_machine, custom_model_truss_dir, monkeypatc
     assert "Keep-Downloaded-Packages" in dockerfile
     # apt list cleanup must NOT run when cache mounts are active.
     assert "rm -rf /var/lib/apt/lists/*" not in dockerfile
-    # uv/pip cache dirs pinned for deterministic mount targets.
-    assert "ENV UV_CACHE_DIR=/root/.cache/uv" in dockerfile
-    assert "ENV PIP_CACHE_DIR=/root/.cache/pip" in dockerfile
+    # uv/pip cache dirs must be scoped to build RUN commands, never persisted via ENV.
+    assert "ENV UV_CACHE_DIR" not in dockerfile
+    assert "ENV PIP_CACHE_DIR" not in dockerfile
+    assert (
+        "--mount=type=cache,id=truss-uv-test123,target=/root/.cache/uv "
+        "UV_CACHE_DIR=/root/.cache/uv UV_HTTP_TIMEOUT=${UV_HTTP_TIMEOUT:-300} uv pip install"
+    ) in dockerfile
 
 
 @patch("platform.machine", return_value="amd")
@@ -438,20 +442,232 @@ def test_cache_mount_id_enabled_with_system_pkgs_ssh_and_docker_server(
     assert "&& rm -f /etc/nginx/sites-enabled/default" in dockerfile
     assert "RUN rm -f /etc/nginx/sites-enabled/default" not in dockerfile
     # docker_server uv install must combine the uv cache mount with
-    # `clean_uv_env`, which was extended to forward UV_CACHE_DIR / PIP_CACHE_DIR.
+    # `clean_uv_env` and scope UV_CACHE_DIR directly onto the RUN command.
     assert (
         "--mount=type=cache,id=truss-uv-combo,target=/root/.cache/uv "
         'env -i PATH="$PATH" HOME="$HOME" '
         'HTTP_PROXY="$HTTP_PROXY" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" '
         'SSL_CERT_FILE="$SSL_CERT_FILE" REQUESTS_CA_BUNDLE="$REQUESTS_CA_BUNDLE" PIP_CERT="$PIP_CERT" '
-        'UV_CACHE_DIR="$UV_CACHE_DIR" PIP_CACHE_DIR="$PIP_CACHE_DIR" '
+        "UV_CACHE_DIR=/root/.cache/uv "
         "uv --no-config pip install --python /docker_server/.venv/bin/python "
         "-r /app/docker_server_requirements.txt"
     ) in dockerfile
+    # Unmounted uv python install / uv venv must not receive UV_CACHE_DIR.
+    for line in dockerfile.splitlines():
+        if "uv python install" in line or "uv venv" in line:
+            assert "UV_CACHE_DIR" not in line
+            assert "PIP_CACHE_DIR" not in line
+    assert "ENV UV_CACHE_DIR" not in dockerfile
+    assert "ENV PIP_CACHE_DIR" not in dockerfile
     # Sanity: no --no-cache-dir anywhere, no list cleanup anywhere, no
     # orphaned ` \\\n\\s+&&` followed by `chmod` (i.e. no broken continuations).
     assert "--no-cache-dir" not in dockerfile
     assert "rm -rf /var/lib/apt/lists/*" not in dockerfile
+
+
+@patch("platform.machine", return_value="amd")
+def test_cache_mount_id_enabled_non_root_live_reload(
+    mock_machine, custom_model_truss_dir, monkeypatch
+):
+    """Non-root live-reload containers must not inherit ENV UV_CACHE_DIR=/root/.cache/uv,
+    which would cause runtime `uv pip` patching as UID 60000 to fail with EACCES."""
+    monkeypatch.setenv("BT_USE_NON_ROOT_USER", "1")
+    monkeypatch.setenv("TRUSS_CACHE_MOUNT_ID", "nonroot")
+    th = TrussHandle(custom_model_truss_dir)
+    th.update_python_version("py313")
+    th.set_base_image("baseten/truss-server-base:3.13-v0.4.3", "/usr/local/bin/python3")
+    th.live_reload(True)
+    th.add_python_requirement("numpy")
+    image_builder = ServingImageBuilderContext.run(th.spec.truss_dir)
+
+    with TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        image_builder.prepare_image_build_dir(tmp_path)
+        dockerfile = (tmp_path / "Dockerfile").read_text()
+
+    assert "ENV HOME=${HOME:-/home/app}" in dockerfile
+    assert "chown -R 60000:60000 ${HOME}" in dockerfile
+    assert "\nUSER 60000\n" in dockerfile
+    assert "ENV UV_CACHE_DIR" not in dockerfile
+    assert "ENV PIP_CACHE_DIR" not in dockerfile
+
+    # Every uv cache mount RUN line must scope UV_CACHE_DIR=/root/.cache/uv.
+    uv_mount_lines = [
+        line
+        for line in dockerfile.splitlines()
+        if "--mount=type=cache,id=truss-uv-nonroot,target=/root/.cache/uv" in line
+    ]
+    assert len(uv_mount_lines) >= 3
+    for line in uv_mount_lines:
+        assert "UV_CACHE_DIR=/root/.cache/uv " in line
+
+    # Control server install combines uv cache mount, clean_uv_env, and literal UV_CACHE_DIR.
+    assert (
+        "--mount=type=cache,id=truss-uv-nonroot,target=/root/.cache/uv "
+        'env -i PATH="$PATH" HOME="$HOME" '
+        'HTTP_PROXY="$HTTP_PROXY" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" '
+        'SSL_CERT_FILE="$SSL_CERT_FILE" REQUESTS_CA_BUNDLE="$REQUESTS_CA_BUNDLE" PIP_CERT="$PIP_CERT" '
+        "UV_CACHE_DIR=/root/.cache/uv "
+        "uv pip install -r /control/requirements.txt --python /control/.env/bin/python"
+    ) in dockerfile
+
+    # Unmounted clean_uv_env calls must leave UV_CACHE_DIR unset.
+    for line in dockerfile.splitlines():
+        if "uv python install" in line or "uv venv" in line:
+            assert "UV_CACHE_DIR" not in line
+
+
+@patch("platform.machine", return_value="amd")
+def test_cache_mount_id_enabled_non_root_custom_docker_server_uid(
+    mock_machine, custom_model_truss_dir, monkeypatch
+):
+    """Custom docker_server.run_as_user_id with cache mounts must not emit ENV cache dirs."""
+    monkeypatch.setenv("TRUSS_CACHE_MOUNT_ID", "customuid")
+    th = TrussHandle(custom_model_truss_dir)
+    th.update_python_version("py313")
+    th.set_base_image("baseten/truss-server-base:3.13-v0.4.3", "/usr/local/bin/python3")
+    th._update_config(
+        docker_server=DockerServer(
+            start_command='sh -c "python -m http.server 8000"',
+            server_port=8000,
+            predict_endpoint="/predict",
+            readiness_endpoint="/health",
+            liveness_endpoint="/health",
+            run_as_user_id=1000,
+        )
+    )
+    image_builder = ServingImageBuilderContext.run(th.spec.truss_dir)
+
+    with TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        image_builder.prepare_image_build_dir(tmp_path)
+        dockerfile = (tmp_path / "Dockerfile").read_text()
+
+    assert "chown -R 1000:1000 ${HOME}" in dockerfile
+    assert "\nUSER 1000\n" in dockerfile
+    assert "ENV UV_CACHE_DIR" not in dockerfile
+    assert "ENV PIP_CACHE_DIR" not in dockerfile
+    assert (
+        "--mount=type=cache,id=truss-uv-customuid,target=/root/.cache/uv "
+        'env -i PATH="$PATH" HOME="$HOME" '
+        'HTTP_PROXY="$HTTP_PROXY" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" '
+        'SSL_CERT_FILE="$SSL_CERT_FILE" REQUESTS_CA_BUNDLE="$REQUESTS_CA_BUNDLE" PIP_CERT="$PIP_CERT" '
+        "UV_CACHE_DIR=/root/.cache/uv "
+        "uv --no-config pip install --python /docker_server/.venv/bin/python "
+        "-r /app/docker_server_requirements.txt"
+    ) in dockerfile
+
+
+@patch("platform.machine", return_value="amd")
+def test_cache_mount_id_enabled_model_cache_v1_scopes_pip_cache_dir(
+    mock_machine, custom_model_truss_dir, monkeypatch
+):
+    """cache.Dockerfile.jinja scopes PIP_CACHE_DIR to the pip install RUN without ENV."""
+    monkeypatch.setenv("TRUSS_CACHE_MOUNT_ID", "mc1")
+    dockerfile = _render_model_cache_v1_dockerfile(
+        custom_model_truss_dir, ["weights.bin"]
+    )
+
+    assert "ENV PIP_CACHE_DIR" not in dockerfile
+    assert "ENV UV_CACHE_DIR" not in dockerfile
+    assert (
+        "RUN --mount=type=cache,id=truss-pip-mc1,target=/root/.cache/pip,sharing=locked "
+        "PIP_CACHE_DIR=/root/.cache/pip "
+        "pip install -r ${APP_HOME}/cache_requirements.txt\n"
+    ) in dockerfile
+
+
+@patch("platform.machine", return_value="amd")
+def test_cache_mount_id_enabled_uv_lock_scopes_both_commands(
+    mock_machine, custom_model_truss_dir, monkeypatch
+):
+    """For uv.lock builds, both `uv export` and `uv pip install` in the chained RUN
+    must receive UV_CACHE_DIR=/root/.cache/uv without persisting ENV UV_CACHE_DIR."""
+    monkeypatch.setenv("TRUSS_CACHE_MOUNT_ID", "uvlock")
+    (custom_model_truss_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n'
+    )
+    (custom_model_truss_dir / "uv.lock").write_text("version = 1\n")
+    th = TrussHandle(custom_model_truss_dir)
+    th.update_python_version("py313")
+    th.set_base_image("baseten/truss-server-base:3.13-v0.4.3", "/usr/local/bin/python3")
+    th._update_config(requirements_file="uv.lock")
+    image_builder = ServingImageBuilderContext.run(th.spec.truss_dir)
+
+    with TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        image_builder.prepare_image_build_dir(tmp_path)
+        dockerfile = (tmp_path / "Dockerfile").read_text()
+
+    assert "ENV UV_CACHE_DIR" not in dockerfile
+    assert (
+        "RUN --mount=type=cache,id=truss-uv-uvlock,target=/root/.cache/uv "
+        "UV_CACHE_DIR=/root/.cache/uv uv export --frozen --format requirements-txt > /tmp/uv_requirements.txt && \\\n"
+        "    UV_CACHE_DIR=/root/.cache/uv UV_HTTP_TIMEOUT=${UV_HTTP_TIMEOUT:-300} "
+        "uv pip install --system --break-system-packages --index-strategy unsafe-best-match "
+        "--python /usr/local/bin/python3 -r /tmp/uv_requirements.txt && \\\n"
+        "    rm -f /tmp/uv_requirements.txt"
+    ) in dockerfile
+
+
+@patch("platform.machine", return_value="amd")
+@pytest.mark.skipif(sys.platform == "win32", reason="/bin/sh is not on Windows CI")
+def test_clean_uv_env_cache_dir_under_posix_sh(
+    mock_machine, custom_model_truss_dir, monkeypatch, tmp_path
+):
+    """Verify under /bin/sh that mounted clean_uv_env passes UV_CACHE_DIR=/root/.cache/uv
+    to uv even when unset/different in parent env, while unmounted clean_uv_env leaves it unset."""
+    monkeypatch.setenv("BT_USE_NON_ROOT_USER", "1")
+    monkeypatch.setenv("TRUSS_CACHE_MOUNT_ID", "shcheck")
+    th = TrussHandle(custom_model_truss_dir)
+    th.update_python_version("py313")
+    th.set_base_image("baseten/truss-server-base:3.13-v0.4.3", "/usr/local/bin/python3")
+    th.live_reload(True)
+    image_builder = ServingImageBuilderContext.run(th.spec.truss_dir)
+
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+    image_builder.prepare_image_build_dir(build_dir)
+    dockerfile = (build_dir / "Dockerfile").read_text()
+
+    mounted_line = next(
+        line
+        for line in dockerfile.splitlines()
+        if "--mount=type=cache,id=truss-uv-shcheck,target=/root/.cache/uv" in line
+        and "env -i" in line
+    )
+    unmounted_line = next(
+        line
+        for line in dockerfile.splitlines()
+        if "env -i" in line and "uv python install" in line
+    )
+
+    out_file = tmp_path / "uv_env.txt"
+    stub_uv = tmp_path / "uv"
+    stub_uv.write_text(
+        f'#!/bin/sh\nprintf "%s" "${{UV_CACHE_DIR-UNSET}}" > "{out_file}"\n'
+    )
+    stub_uv.chmod(0o755)
+
+    parent_env = os.environ.copy()
+    parent_env["PATH"] = f"{tmp_path}:{parent_env['PATH']}"
+    parent_env["HOME"] = "/home/app"
+    parent_env["UV_CACHE_DIR"] = "/some/base/image/cache"
+
+    mounted_cmd = mounted_line.split("target=/root/.cache/uv ", 1)[1]
+    subprocess.run(
+        ["/bin/sh", "-c", mounted_cmd], env=parent_env, check=True, capture_output=True
+    )
+    assert out_file.read_text() == "/root/.cache/uv"
+
+    unmounted_cmd = unmounted_line.removeprefix("RUN ")
+    subprocess.run(
+        ["/bin/sh", "-c", unmounted_cmd],
+        env=parent_env,
+        check=True,
+        capture_output=True,
+    )
+    assert out_file.read_text() == "UNSET"
 
 
 def test_resolve_cache_mount_id_rejects_invalid_chars(monkeypatch):
