@@ -2,7 +2,6 @@ from types import SimpleNamespace
 
 import pytest
 from python_on_whales import docker
-from python_on_whales.utils import format_port_arg
 
 from truss.util.docker import (
     get_urls_from_container,
@@ -37,9 +36,9 @@ def test_get_urls_from_container(docker_container):
     ],
 )
 def test_port_publish_spec_binds_host_address(host_ip, host_port, want):
-    spec = port_publish_spec(host_ip, host_port, container_port=8090)
-    # What the docker CLI receives as `-p`.
-    assert format_port_arg(spec) == want
+    host, container_port = port_publish_spec(host_ip, host_port, container_port=8090)
+    # python_on_whales joins the two parts with a colon into docker's `-p` value.
+    assert f"{host}:{container_port}" == want
 
 
 @pytest.mark.parametrize(

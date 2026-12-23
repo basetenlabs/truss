@@ -7,7 +7,6 @@ import pytest
 import requests
 import yaml
 from python_on_whales.exceptions import DockerException
-from python_on_whales.utils import format_port_arg
 
 from truss.base.constants import SUPPORTED_PYTHON_VERSIONS
 from truss.base.custom_types import Example
@@ -48,7 +47,11 @@ def _published_ports_of_docker_run(truss_dir, **docker_run_kwargs) -> list[str]:
         client_factory.return_value = docker_client
         th.docker_run(**docker_run_kwargs)
     docker_client.run.assert_called_once()
-    return [format_port_arg(p) for p in docker_client.run.call_args.kwargs["publish"]]
+    # python_on_whales joins the two parts with a colon into docker's `-p` value.
+    return [
+        f"{host}:{container_port}"
+        for host, container_port in docker_client.run.call_args.kwargs["publish"]
+    ]
 
 
 def test_docker_run_publishes_on_loopback_by_default(custom_model_truss_dir):
