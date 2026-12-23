@@ -915,6 +915,15 @@ def push(
         trusted_deprecation_notice = "[DEPRECATED] '--trusted' option is deprecated and no longer needed. All models are trusted by default."
         console.print(trusted_deprecation_notice, style="yellow")
 
+    if tr.spec.config.secrets and tr.spec.config.bis_llm is None:
+        console.print(
+            "[DEPRECATED] `secrets` in config.yaml is deprecated. List the secrets your "
+            "model reads at runtime under `runtime_secrets`; build-time secrets go in "
+            "`build.secret_to_path_mapping`. Models pushed with this version may get only "
+            "the secrets they list.",
+            style="yellow",
+        )
+
     if no_cache:
         tr.spec.config.build.no_cache = True
 
