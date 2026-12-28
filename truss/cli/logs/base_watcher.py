@@ -17,13 +17,20 @@ class LogWatcher(ABC):
     api: BasetenApi
     # NB(nikhil): we add buffer for clock skew, so this helps us detect duplicates.
     # TODO(nikhil): clean up hashes so this doesn't grow indefinitely.
-    _log_hashes: set[str] = set()
+    _log_hashes: set[str]
 
-    _last_poll_time_ms: Optional[int] = None
-    _last_log_time_ms: Optional[int] = None
+    _last_poll_time_ms: Optional[int]
+    _last_log_time_ms: Optional[int]
 
     def __init__(self, api: BasetenApi):
         self.api = api
+        # Per watcher, not per class. A class-level set is shared by every
+        # watcher in the process, so a second watcher treats the first one's
+        # logs as duplicates and emits nothing, and its wait for a first log
+        # ends before any of its own arrive.
+        self._log_hashes = set()
+        self._last_poll_time_ms = None
+        self._last_log_time_ms = None
 
     def _hash_log(self, log: ParsedLog) -> str:
         log_str = f"{log.timestamp}-{log.message}-{log.replica}"
