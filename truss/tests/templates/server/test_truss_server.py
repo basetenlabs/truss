@@ -790,3 +790,30 @@ def _wait_for(predicate, timeout_sec=30.0, poll_sec=0.5):
             return True
         time.sleep(poll_sec)
     return predicate()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "payload, exception_name",
+    [
+        ({b"__decimal__": True, b"data": "not-a-number"}, "InvalidOperation"),
+        ({b"__uuid__": True, b"data": 1}, "AttributeError"),
+    ],
+    ids=["decimal", "uuid"],
+)
+async def test_an_undecodable_binary_body_is_an_input_parsing_error(
+    app_path, payload, exception_name
+):
+    mock_request = _make_connected_request()
+    mock_request.headers = Headers({"Content-Type": "application/octet-stream"})
+    body = serialization.truss_msgpack_serialize(payload)
+
+    with _clear_truss_server_modules(), _change_directory(app_path):
+        truss_server_module = importlib.import_module("truss_server")
+        endpoints = _get_endpoints(app_path)
+        with pytest.raises(
+            truss_server_module.errors.InputParsingError, match=exception_name
+        ):
+            await endpoints.predict(
+                model_name="model", request=mock_request, body_raw=body
+            )
