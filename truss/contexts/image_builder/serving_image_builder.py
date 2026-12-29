@@ -87,6 +87,52 @@ from truss.util.path import (
     load_trussignore_patterns,
 )
 
+_REQUIREMENT_INCLUDE_RE = re.compile(
+    r"^\s*(?:-r|--requirement|-c|--constraint)(?:\s+|=)(\S+)"
+)
+
+
+def _copy_requirements_includes(
+    truss_dir: Path, requirements_path: Path, build_dir: Path
+) -> None:
+    """Stage the files a requirements file pulls in with a relative include.
+
+    The requirements file is copied to the context root, so a `-r runtime.txt`
+    line is resolved there. Copying each included file to the same relative
+    path keeps a valid requirements file resolvable in the build context.
+    Includes that are absolute, a URL, or outside the Truss directory are left
+    alone, and the install reports them itself.
+    """
+    truss_root = Path(os.path.abspath(truss_dir))
+    pending = [requirements_path]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        try:
+            lines = current.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            match = _REQUIREMENT_INCLUDE_RE.match(line)
+            if match is None:
+                continue
+            include = match.group(1)
+            if "://" in include or Path(include).is_absolute():
+                continue
+            source = current.parent / include
+            if not source.is_file():
+                continue
+            if truss_root not in Path(os.path.abspath(source)).parents:
+                continue
+            target = build_dir / include
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            pending.append(source)
+
+
 BUILD_SERVER_DIR_NAME = "server"
 BUILD_CONTROL_SERVER_DIR_NAME = "control"
 # The shared serving/training package is copied under a namespaced name in the
@@ -920,6 +966,10 @@ class ServingImageBuilder(ImageBuilder):
         self._copy_into_build_dir(
             truss_dir / spec.requirements_file, build_dir, build_filename
         )
+        if req_file_type == RequirementsFileType.PIP:
+            _copy_requirements_includes(
+                truss_dir, truss_dir / spec.requirements_file, build_dir
+            )
 
         # NB(nikhil): uv.lock requires a sibling pyproject.toml
         if req_file_type == RequirementsFileType.UV_LOCK:
