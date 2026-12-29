@@ -27,11 +27,11 @@ class SecretReference(custom_types.SafeModelNoExtra):
 
 
 class AvailabilityModel(str, enum.Enum):
-    """Capacity guarantee under which a training job is scheduled.
+    """Whether Baseten can preempt a training job.
 
-    ``STANDARD`` is capacity that is not preempted (the default). ``SPOT`` is
-    interruptible capacity that may be preempted; the user is responsible for
-    checkpointing their own progress.
+    With ``STANDARD`` (the default), Baseten doesn't preempt the job to free
+    up GPUs. With ``SPOT``, Baseten can reclaim the GPUs at any time. Save
+    checkpoints so you can resume training if Baseten preempts the job.
     """
 
     STANDARD = "standard"
