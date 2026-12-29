@@ -124,6 +124,19 @@ async def _safe_close_websocket(
         logging.debug(f"Duplicate close of websocket: `{close_error}`.")
 
 
+def _decode_error_message(exc: Exception) -> str:
+    """A 400 message for a body that could not be decoded.
+
+    Deserializers raise their own types for a body they cannot read
+    (``decimal.InvalidOperation``, ``AttributeError``, ``TypeError``,
+    ``UnicodeDecodeError``, ``RecursionError``), so name the type: the message
+    alone is often empty.
+    """
+    detail = str(exc)
+    name = type(exc).__name__
+    return f"Invalid payload: {name}: {detail}" if detail else f"Invalid payload: {name}"
+
+
 class BasetenEndpoints:
     """The implementation of the model server endpoints.
 
@@ -190,6 +203,10 @@ class BasetenEndpoints:
                     inputs = serialization.truss_msgpack_deserialize(body_raw)
             except ValueError as e:
                 raise errors.InputParsingError(str(e)) from e
+            except Exception as e:
+                # The body is the caller's: anything that goes wrong decoding it
+                # is their mistake, not a fault of the server.
+                raise errors.InputParsingError(_decode_error_message(e)) from e
             if truss_schema and truss_schema.input_type:
                 try:
                     with tracing.section_as_event(span, "parse-pydantic"):
@@ -207,6 +224,8 @@ class BasetenEndpoints:
                     raise errors.InputParsingError(
                         errors.format_pydantic_validation_error(e)
                     ) from e
+                except Exception as e:
+                    raise errors.InputParsingError(_decode_error_message(e)) from e
             else:
                 try:
                     with tracing.section_as_event(span, "json-deserialize"):
@@ -215,6 +234,8 @@ class BasetenEndpoints:
                     raise errors.InputParsingError(
                         f"Invalid JSON payload: {str(e)}"
                     ) from e
+                except Exception as e:
+                    raise errors.InputParsingError(_decode_error_message(e)) from e
 
         return inputs
 
