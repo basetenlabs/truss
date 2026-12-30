@@ -6,6 +6,7 @@ import contextvars
 import functools
 import json
 import logging
+import os
 import statistics
 import sys
 import textwrap
@@ -239,12 +240,25 @@ class _BaseSemaphoreWrapper(Generic[_LockT, _SemaphoreT]):
             return
 
         wait_list = list(self._wait_times)
-        p50 = statistics.median(wait_list)
-        p90 = (
-            statistics.quantiles(wait_list, n=10)[8]
-            if len(wait_list) >= 10
-            else max(wait_list)
-        )
+        p50: float
+        p90: float
+        used_nytro = False
+        if len(wait_list) >= 64 and os.environ.get("TRUSS_DISABLE_NYTRO") != "1":
+            try:
+                from nytro.stdlib.stats import percentiles_f64
+
+                res = percentiles_f64(wait_list, [0.5, 0.9])
+                p50, p90 = float(res[0]), float(res[1])
+                used_nytro = True
+            except ImportError:
+                used_nytro = False
+        if not used_nytro:
+            p50 = statistics.median(wait_list)
+            p90 = (
+                statistics.quantiles(wait_list, n=10)[8]
+                if len(wait_list) >= 10
+                else max(wait_list)
+            )
 
         if p50 >= 0.001 or p90 >= 0.001:
             num_waiting = sum(1 for t in wait_list if t > 0.001)

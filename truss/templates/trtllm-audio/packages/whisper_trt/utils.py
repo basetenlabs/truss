@@ -172,11 +172,32 @@ def _log_mel_spectrogram(
         audio = audio.to(device)  # type: ignore
     if padding > 0:
         audio = F.pad(audio, (0, padding))
+    filters = mel_filters(audio.device, n_mels, mel_filters_dir)  # type: ignore
+    if audio.device.type == "cpu" and os.environ.get("TRUSS_DISABLE_NYTRO") != "1":
+        try:
+            from nytro.stdlib.audio import log_mel_spectrogram_f32
+
+            audio_np = audio.detach().numpy() if audio.dtype == torch.float32 else audio.detach().float().numpy()
+            filters_np = filters.detach().numpy().T  # (n_bins, n_mels)
+            # Nytro returns (num_frames, n_mels) with center=True; drop trailing frame like stft[..., :-1]
+            ny_log_spec = log_mel_spectrogram_f32(
+                audio_np,
+                filters_np,
+                n_fft=N_FFT,
+                hop_length=HOP_LENGTH,
+                center=True,
+                log_floor=1e-10,
+                log10=True,
+            )[:-1].T
+            log_spec = torch.from_numpy(np.ascontiguousarray(ny_log_spec, dtype=np.float32))
+            log_spec = torch.maximum(log_spec, log_spec.max() - 8.0)
+            return (log_spec + 4.0) / 4.0
+        except ImportError:
+            pass
     window = torch.hann_window(N_FFT).to(audio.device)  # type: ignore
     stft = torch.stft(audio, N_FFT, HOP_LENGTH, window=window, return_complex=True)
     magnitudes = stft[..., :-1].abs() ** 2
 
-    filters = mel_filters(audio.device, n_mels, mel_filters_dir)  # type: ignore
     mel_spec = filters @ magnitudes
 
     log_spec = torch.clamp(mel_spec, min=1e-10).log10()
