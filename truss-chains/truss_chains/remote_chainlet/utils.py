@@ -6,7 +6,7 @@ import contextvars
 import functools
 import json
 import logging
-import statistics
+import os
 import sys
 import textwrap
 import threading
@@ -239,12 +239,32 @@ class _BaseSemaphoreWrapper(Generic[_LockT, _SemaphoreT]):
             return
 
         wait_list = list(self._wait_times)
-        p50 = statistics.median(wait_list)
-        p90 = (
-            statistics.quantiles(wait_list, n=10)[8]
-            if len(wait_list) >= 10
-            else max(wait_list)
-        )
+        p50: float
+        p90: float
+        used_nytro = False
+        if len(wait_list) >= 384 and os.environ.get("TRUSS_DISABLE_NYTRO") != "1":
+            try:
+                from nytro.stdlib.stats import percentiles_f64
+
+                # statistics.quantiles uses exclusive positions; translate p90 to
+                # Nytro's inclusive interpolation so the logged value is unchanged.
+                p90_quantile = (0.9 * (len(wait_list) + 1) - 1) / (len(wait_list) - 1)
+                res = percentiles_f64(wait_list, [0.5, p90_quantile])
+                p50, p90 = float(res[0]), float(res[1])
+                used_nytro = True
+            except ImportError:
+                used_nytro = False
+        if not used_nytro:
+            wait_list.sort()
+            n = len(wait_list)
+            mid = n // 2
+            p50 = wait_list[mid] if n % 2 else (wait_list[mid - 1] + wait_list[mid]) / 2
+            if n < 10:
+                p90 = wait_list[-1]
+            else:
+                # Match statistics.quantiles(n=10, method="exclusive")[8].
+                k, r = divmod(9 * (n + 1), 10)
+                p90 = (wait_list[k - 1] * (10 - r) + wait_list[k] * r) / 10
 
         if p50 >= 0.001 or p90 >= 0.001:
             num_waiting = sum(1 for t in wait_list if t > 0.001)

@@ -15,6 +15,7 @@
 
 import json
 import os
+import struct
 from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
@@ -128,6 +129,42 @@ def mel_filters(
         return torch.from_numpy(f[f"mel_{n_mels}"]).to(device)
 
 
+@lru_cache(maxsize=2)
+def _cpu_window(dtype):
+    return torch.hann_window(N_FFT, dtype=dtype, device="cpu")
+
+
+@lru_cache(maxsize=4)
+def _nytro_rfft400_ctx(n_mels: int, mel_filters_dir: Optional[str]):
+    from nytro.stdlib import audio as naudio
+
+    filters = mel_filters("cpu", n_mels, mel_filters_dir)
+    mel_fb_t = np.ascontiguousarray(filters.detach().to(dtype=torch.float32).numpy())
+    tw1_re, tw1_im, tw2_re, tw2_im, unpack_cos, unpack_sin = (
+        naudio._whisper_rfft400_tables_f32()
+    )
+    window_400 = naudio._default_hann_window_f32(N_FFT)
+    mel_w, mel_b_lo, mel_b_cnt, mel_w_off = naudio._pack_sparse_mel_f32(mel_fb_t)
+    log_floor = float(struct.unpack("f", struct.pack("f", 1e-10))[0])
+    log_scale = float(struct.unpack("f", struct.pack("f", 0.4342944819032518))[0])
+    return (
+        naudio.get_whisper_rfft400_mel_pad_f32(),
+        window_400,
+        tw1_re,
+        tw1_im,
+        tw2_re,
+        tw2_im,
+        unpack_cos,
+        unpack_sin,
+        mel_w,
+        mel_b_lo,
+        mel_b_cnt,
+        mel_w_off,
+        log_floor,
+        log_scale,
+    )
+
+
 def _log_mel_spectrogram(
     audio: Union[str, np.ndarray, torch.Tensor],
     n_mels: int,
@@ -172,11 +209,68 @@ def _log_mel_spectrogram(
         audio = audio.to(device)  # type: ignore
     if padding > 0:
         audio = F.pad(audio, (0, padding))
+    filters = mel_filters(audio.device, n_mels, mel_filters_dir)  # type: ignore
+    if audio.device.type == "cpu" and not audio.requires_grad and not audio.is_complex():
+        if (
+            os.environ.get("TRUSS_DISABLE_NYTRO") != "1"
+            and audio.ndim == 1
+            and audio.numel() >= 201
+        ):
+            try:
+                (
+                    r400_fn,
+                    window_400,
+                    tw1_re,
+                    tw1_im,
+                    tw2_re,
+                    tw2_im,
+                    unpack_cos,
+                    unpack_sin,
+                    mel_w,
+                    mel_b_lo,
+                    mel_b_cnt,
+                    mel_w_off,
+                    log_floor,
+                    log_scale,
+                ) = _nytro_rfft400_ctx(n_mels, mel_filters_dir)
+                audio_np = audio.detach().to(dtype=torch.float32).contiguous().numpy()
+                n_frames = int(audio_np.shape[0]) // HOP_LENGTH
+                if n_frames >= 1:
+                    out_mel = np.empty((n_mels, n_frames), dtype=np.float32)
+                    r400_fn(
+                        audio_np,
+                        window_400,
+                        tw1_re,
+                        tw1_im,
+                        tw2_re,
+                        tw2_im,
+                        unpack_cos,
+                        unpack_sin,
+                        mel_w,
+                        mel_b_lo,
+                        mel_b_cnt,
+                        mel_w_off,
+                        HOP_LENGTH,
+                        log_floor,
+                        log_scale,
+                        n_frames,
+                        out_mel,
+                    )
+                    return torch.from_numpy(out_mel)
+            except ImportError:
+                pass
+        window = _cpu_window(torch.get_default_dtype())
+        stft = torch.stft(audio, N_FFT, HOP_LENGTH, window=window, return_complex=True)
+        bins = stft[..., :-1]
+        # Compute power directly without taking a square root.
+        mel = filters @ (bins.real.square() + bins.imag.square())
+        mel.clamp_min_(1e-10).log10_()
+        return mel.clamp_min_(mel.max() - 8.0).add_(4.0).div_(4.0)
+
     window = torch.hann_window(N_FFT).to(audio.device)  # type: ignore
     stft = torch.stft(audio, N_FFT, HOP_LENGTH, window=window, return_complex=True)
     magnitudes = stft[..., :-1].abs() ** 2
 
-    filters = mel_filters(audio.device, n_mels, mel_filters_dir)  # type: ignore
     mel_spec = filters @ magnitudes
 
     log_spec = torch.clamp(mel_spec, min=1e-10).log10()
