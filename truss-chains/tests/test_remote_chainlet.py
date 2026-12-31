@@ -152,7 +152,8 @@ def test_no_waiting_logging_sync(stub_session, caplog):
 
 
 def test_nytro_percentiles_match_existing_exclusive_p90(stub_session, monkeypatch, caplog):
-    wait_times = [i / 1000 for i in range(64)]
+    wait_times = [i / 1000 for i in range(384)]
+    monkeypatch.delenv("TRUSS_DISABLE_NYTRO", raising=False)
     requested_quantiles = []
 
     def percentiles(values, quantiles):
@@ -181,8 +182,8 @@ def test_nytro_percentiles_match_existing_exclusive_p90(stub_session, monkeypatc
     wrapper._last_log_time = 0
     wrapper._maybe_log_stats(0, 0)
 
-    assert requested_quantiles == [0.5, (0.9 * 65 - 1) / 63]
-    assert any("p90=0.058s" in record.message for record in caplog.records)
+    assert requested_quantiles == [0.5, (0.9 * 385 - 1) / 383]
+    assert any("p90=0.346s" in record.message for record in caplog.records)
 
 
 @pytest.mark.asyncio
