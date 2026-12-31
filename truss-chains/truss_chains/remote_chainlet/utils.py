@@ -247,7 +247,10 @@ class _BaseSemaphoreWrapper(Generic[_LockT, _SemaphoreT]):
             try:
                 from nytro.stdlib.stats import percentiles_f64
 
-                res = percentiles_f64(wait_list, [0.5, 0.9])
+                # statistics.quantiles uses exclusive positions; translate p90 to
+                # Nytro's inclusive interpolation so the logged value is unchanged.
+                p90_quantile = (0.9 * (len(wait_list) + 1) - 1) / (len(wait_list) - 1)
+                res = percentiles_f64(wait_list, [0.5, p90_quantile])
                 p50, p90 = float(res[0]), float(res[1])
                 used_nytro = True
             except ImportError:

@@ -177,8 +177,8 @@ def _log_mel_spectrogram(
         try:
             from nytro.stdlib.audio import log_mel_spectrogram_f32
 
-            audio_np = audio.detach().numpy() if audio.dtype == torch.float32 else audio.detach().float().numpy()
-            filters_np = filters.detach().numpy().T  # (n_bins, n_mels)
+            audio_np = audio.detach().to(dtype=torch.float32).contiguous().numpy()
+            filters_np = np.ascontiguousarray(filters.detach().numpy().T)  # (n_bins, n_mels)
             # Nytro returns (num_frames, n_mels) with center=True; drop trailing frame like stft[..., :-1]
             ny_log_spec = log_mel_spectrogram_f32(
                 audio_np,

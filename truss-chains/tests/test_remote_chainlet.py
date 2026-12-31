@@ -3,8 +3,10 @@ import gzip
 import logging
 import random
 import re
+import sys
 import threading
 import time
+import types
 
 import pytest
 import zstandard
@@ -147,6 +149,40 @@ def test_no_waiting_logging_sync(stub_session, caplog):
 
     logs = [r.message for r in caplog.records]
     assert any("No queueing" in m for m in logs), logs
+
+
+def test_nytro_percentiles_match_existing_exclusive_p90(stub_session, monkeypatch, caplog):
+    wait_times = [i / 1000 for i in range(64)]
+    requested_quantiles = []
+
+    def percentiles(values, quantiles):
+        requested_quantiles.extend(quantiles)
+        results = []
+        for quantile in quantiles:
+            position = (len(values) - 1) * quantile
+            low = int(position)
+            high = min(low + 1, len(values) - 1)
+            results.append(values[low] + (values[high] - values[low]) * (position - low))
+        return results
+
+    stats_module = types.ModuleType("nytro.stdlib.stats")
+    stats_module.percentiles_f64 = percentiles
+    stdlib_module = types.ModuleType("nytro.stdlib")
+    stdlib_module.stats = stats_module
+    nytro_module = types.ModuleType("nytro")
+    nytro_module.stdlib = stdlib_module
+    monkeypatch.setitem(sys.modules, "nytro", nytro_module)
+    monkeypatch.setitem(sys.modules, "nytro.stdlib", stdlib_module)
+    monkeypatch.setitem(sys.modules, "nytro.stdlib.stats", stats_module)
+
+    wrapper = stub_session._sync_semaphore_wrapper
+    wrapper._wait_times.clear()
+    wrapper._wait_times.extend(wait_times)
+    wrapper._last_log_time = 0
+    wrapper._maybe_log_stats(0, 0)
+
+    assert requested_quantiles == [0.5, (0.9 * 65 - 1) / 63]
+    assert any("p90=0.058s" in record.message for record in caplog.records)
 
 
 @pytest.mark.asyncio
